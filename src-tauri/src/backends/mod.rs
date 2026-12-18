@@ -1,10 +1,14 @@
-//! Battery sources. Each backend only reads what the OS already knows; none of
-//! them connects to, pairs with or scans for devices.
+//! Battery sources. Each backend reads what the OS already knows; none of them
+//! connects to, pairs with or scans for devices. The one exception is the
+//! hedgehog-case flow on Windows ([`hedgehog_case`]): the OS never learns the level of
+//! a HyperX mouse on its dongle, so the Windows backend asks the plugged-in dongle with
+//! two read-only queries.
 //!
 //! Every backend splits I/O from parsing: the parse functions are pure and tested
 //! with fixtures on every OS.
 
 pub mod demo;
+pub mod hedgehog_case;
 pub mod linux;
 pub mod macos;
 pub mod windows;

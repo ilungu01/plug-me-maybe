@@ -25,7 +25,7 @@ pub struct Device {
     pub battery: Option<u8>,
     /// Named sub-batteries, e.g. `Left`, `Right`, `Case` for earbuds.
     pub components: BTreeMap<String, u8>,
-    /// Which backend produced it (`bluez`, `windows`, `iokit`, `demo`, …).
+    /// Which backend produced it (`bluez`, `windows`, `hedgehog-case`, `iokit`, `demo`, …).
     pub source: &'static str,
 }
 

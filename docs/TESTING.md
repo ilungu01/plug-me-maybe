@@ -66,6 +66,26 @@ Terminal in System Settings → Notifications.
       Windows is scanning, which it must not).
 - [ ] No console window ever flashes.
 
+## Windows: the hedgehog-case flow (HyperX dongle)
+Every build logs the flow to `%TEMP%\plug-me-maybe-hedgehog-case.log` (open it with Win+R). Each
+start begins the file afresh. Under `cargo run` the same lines also appear in the terminal,
+prefixed `hedgehog-case:`.
+- [ ] Without the dongle: the log says `no dongle with USB ID 03F0:0AB5`, and the list is the same
+      as before.
+- [ ] Plug in the dongle with the mouse on: the log says `dongle found` and lists a usage page
+      `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears with no level.
+      About 6 s later it shows a level, without another *Refresh now*.
+- [ ] The level matches NGENUITY (Legacy), if it's installed. NGENUITY may stay open.
+- [ ] The log shows `→ 52 01 …` answered by `← 53 01 01 …`, and `→ 50 02 …` answered by
+      `← 51 02 <level> …`, then `level <n> %`.
+- [ ] Switch the mouse off: it disappears after *Refresh now*. Switch it on: it comes back with
+      no level, then its level about 6 s later (not 40 % first).
+- [ ] Switch the mouse to Bluetooth: the dongle entry disappears. If Windows shows the mouse's
+      level in Settings, it appears under its Bluetooth name instead.
+- [ ] Unplug the dongle: the mouse disappears and the log says `no dongle`. Your Bluetooth
+      devices are listed throughout.
+- [ ] *Refresh now* still feels instant with the dongle plugged in.
+
 ## macOS, without `--demo`
 - [ ] A Magic Mouse / Keyboard / Trackpad (or another mouse or keyboard that macOS shows a battery
       for) appears with the same % as in the menu bar's Bluetooth menu.

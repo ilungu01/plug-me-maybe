@@ -29,13 +29,19 @@ tokio = { version = "1", features = ["sync", "time", "macros"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
-# Windows backend: the device-query API (DevGetObjects). windows-sys 0.61 is already in
-# the Windows dependency tree (tray-icon, muda).
+# Windows backend: the device-query API (DevGetObjects), plus HID and overlapped file
+# I/O for the HyperX dongle. windows-sys 0.61 is already in the Windows dependency tree
+# (tray-icon, muda).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceQuery",
+  "Win32_Devices_HumanInterfaceDevice",
   "Win32_Devices_Properties",
   "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Threading",
 ] }
 
 # macOS backend: IOKit for HID devices. core-foundation 0.10 is already in the macOS
