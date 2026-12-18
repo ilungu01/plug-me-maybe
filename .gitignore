@@ -1,0 +1,16 @@
+# Rust
+target/
+
+# Tauri generated schemas
+src-tauri/gen/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+.zed/
+*.swp
+*~
