@@ -17,6 +17,7 @@ use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
 
 use crate::model::{DeviceView, Thresholds};
 use crate::service::{AppState, State};
@@ -29,6 +30,7 @@ pub const TRAY_ID: &str = "main";
 const MENU_OPEN: &str = "open";
 const MENU_REFRESH: &str = "refresh";
 const MENU_PAUSE: &str = "pause";
+const MENU_AUTOSTART: &str = "autostart";
 const MENU_QUIT: &str = "quit";
 
 /// How long *Pause alerts* lasts, in monitor seconds.
@@ -161,6 +163,7 @@ struct MenuHandles {
     /// matches the real menu.
     lines: Vec<(MenuItem<Wry>, String)>,
     pause: CheckMenuItem<Wry>,
+    autostart: CheckMenuItem<Wry>,
 }
 
 /// One in-place edit of the menu's lines.
@@ -198,7 +201,7 @@ fn icon_image(cache: &mut TrayCache, key: IconKey) -> Image<'static> {
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let model = TrayModel::starting();
     let mut cache = TrayCache::default();
-    let handles = build_menu(app, &model.menu)?;
+    let handles = build_menu(app, &model.menu, autostart_enabled(app))?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         // Coloured, not a template image (the default), so macOS keeps the colours.
@@ -238,6 +241,8 @@ pub fn refresh(app: &AppHandle) {
 
 fn apply(app: &AppHandle) {
     let model = TrayModel::from_state(&app.state::<AppState>().lock());
+    // Read every time, so the checkbox also follows changes made in the OS settings.
+    let autostart = autostart_enabled(app);
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -255,12 +260,17 @@ fn apply(app: &AppHandle) {
     // Compares against what the menu really shows, so it issues no calls when nothing
     // changed and repairs itself after a failed edit.
     if let Some(handles) = cache.menu.as_mut() {
-        report(update_menu(app, handles, &model.menu), "menu");
+        report(update_menu(app, handles, &model.menu, autostart), "menu");
     }
     cache.shown = Some(model);
 }
 
-fn update_menu(app: &AppHandle, handles: &mut MenuHandles, new: &MenuModel) -> tauri::Result<()> {
+fn update_menu(
+    app: &AppHandle,
+    handles: &mut MenuHandles,
+    new: &MenuModel,
+    autostart: bool,
+) -> tauri::Result<()> {
     let current: Vec<String> = handles.lines.iter().map(|(_, text)| text.clone()).collect();
     for op in line_ops(&current, &new.lines) {
         match op {
@@ -279,11 +289,36 @@ fn update_menu(app: &AppHandle, handles: &mut MenuHandles, new: &MenuModel) -> t
             }
         }
     }
-    // A click toggles the checkbox by itself; make sure it matches the real state.
+    // A click toggles a checkbox by itself; make sure each matches the real state.
     if handles.pause.is_checked()? != new.paused {
         handles.pause.set_checked(new.paused)?;
     }
+    if handles.autostart.is_checked()? != autostart {
+        handles.autostart.set_checked(autostart)?;
+    }
     Ok(())
+}
+
+/// Whether the app is registered to start at login. A file or registry check, cheap
+/// enough for every tray update.
+fn autostart_enabled(app: &AppHandle) -> bool {
+    app.try_state::<AutoLaunchManager>()
+        .is_some_and(|manager| manager.is_enabled().unwrap_or(false))
+}
+
+/// Turns start-at-login on or off. The checkbox is then re-synced from the real
+/// state, so a failure shows as the box flipping back.
+fn toggle_autostart(app: &AppHandle) {
+    let manager = app.autolaunch();
+    let result = if autostart_enabled(app) {
+        manager.disable()
+    } else {
+        manager.enable()
+    };
+    if let Err(e) = result {
+        eprintln!("autostart: cannot change it: {e}");
+    }
+    refresh(app);
 }
 
 fn report(result: tauri::Result<()>, what: &str) {
@@ -292,7 +327,7 @@ fn report(result: tauri::Result<()>, what: &str) {
     }
 }
 
-fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> {
+fn build_menu(app: &AppHandle, model: &MenuModel, autostart: bool) -> tauri::Result<MenuHandles> {
     let lines = model
         .lines
         .iter()
@@ -304,6 +339,14 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> 
         "Pause alerts for 1 h",
         true,
         model.paused,
+        None::<&str>,
+    )?;
+    let autostart = CheckMenuItem::with_id(
+        app,
+        MENU_AUTOSTART,
+        "Start at login",
+        true,
+        autostart,
         None::<&str>,
     )?;
 
@@ -327,6 +370,7 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> 
         None::<&str>,
     )?));
     items.push(Box::new(pause.clone()));
+    items.push(Box::new(autostart.clone()));
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
     items.push(Box::new(MenuItem::with_id(
         app,
@@ -341,6 +385,7 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> 
         menu: Menu::with_items(app, &refs)?,
         lines,
         pause,
+        autostart,
     })
 }
 
@@ -361,6 +406,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             refresh(app);
             commands::emit_devices_updated(app);
         }
+        MENU_AUTOSTART => toggle_autostart(app),
         MENU_QUIT => app.exit(0),
         _ => {}
     }

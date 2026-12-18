@@ -16,6 +16,11 @@
   --accent: #2463d1;
   --danger-bg: #fdecea;
   --danger-text: #9b2c22;
+  /* Text versions of the level colors (≥ 4.5:1 on the surface); the bar colors
+     themselves are too light for text. Input borders are ≥ 3:1. */
+  --low-text: #8a5a00;
+  --critical-text: #b3261e;
+  --input-border: #858c97;
 
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Ubuntu,
     Cantarell, 'Noto Sans', sans-serif;
@@ -34,6 +39,9 @@
     --accent: #7aa7ff;
     --danger-bg: #3a1f1d;
     --danger-text: #ffb4ab;
+    --low-text: #f0c050;
+    --critical-text: #ff8a80;
+    --input-border: #737a87;
   }
 }
 
@@ -153,6 +161,19 @@ main {
   white-space: nowrap;
 }
 
+.reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--level-text);
+}
+
 .pct {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -184,9 +205,11 @@ main {
 }
 .level-low {
   --level-color: var(--low);
+  --level-text: var(--low-text);
 }
 .level-critical {
   --level-color: var(--critical);
+  --level-text: var(--critical-text);
 }
 .level-unknown {
   --level-color: var(--unknown);
@@ -234,7 +257,7 @@ main {
   padding: 4px 6px;
   color: var(--text);
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--input-border);
   border-radius: 6px;
   text-align: right;
 }

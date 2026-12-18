@@ -77,5 +77,21 @@ Terminal in System Settings → Notifications.
       devices stay. Turn it back on: AirPods come back at once.
 - [ ] Activity Monitor: no `system_profiler` process lingers, and the app idles at 0 % CPU.
 
+## Polish
+- [ ] Tray → **Start at login**: the box ticks, and the OS lists the app (macOS: System Settings →
+      General → Login Items; Windows: Task Manager → Startup apps; Linux:
+      `~/.config/autostart/Plug Me Maybe.desktop`). Log out and back in: the app is in the tray,
+      with no window.
+- [ ] Untick it: the entry is gone. Remove it in the OS settings instead: the box unticks by the
+      next check (or *Refresh now*).
+- [ ] With the app running, start it again (`cargo run`): no second tray icon; the first copy's
+      window opens and the new process exits.
+- [ ] Keyboard only: Tab reaches Refresh and every setting, with a visible focus ring. Esc and
+      ⌘W / Ctrl+W close the window.
+- [ ] Low and critical devices show a "Low" / "Critical" tag next to the %, readable in light and
+      dark mode.
+- [ ] VoiceOver / Narrator: a device row reads its name and "18 %, low"; the status line isn't
+      repeated on every update.
+
 ## Lifecycle
 - [ ] *Quit* from the tray ends the process.

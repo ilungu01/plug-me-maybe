@@ -5,6 +5,7 @@ import {
   detailLine,
   formatPercent,
   levelClass,
+  levelLabel,
   onDevicesUpdated,
 } from './shared.js';
 
@@ -39,7 +40,8 @@ function renderStatus(s) {
   else text = s.devices.length === 1 ? '1 device' : `${s.devices.length} devices`;
   if (s.paused) text += ' · alerts paused';
   if (s.demo) text += ' · demo mode';
-  els.status.textContent = text;
+  // A live region: only touch it when the text changes, so it isn't re-announced.
+  if (els.status.textContent !== text) els.status.textContent = text;
 
   els.error.hidden = !s.error;
   els.error.textContent = s.error ?? '';
@@ -52,7 +54,13 @@ function renderDevices(s) {
       /** @type {DocumentFragment} */ (els.rowTemplate.content.cloneNode(true)).firstElementChild
     );
     row.classList.add(levelClass(device.level));
-    /** @type {HTMLElement} */ (row.querySelector('.name')).textContent = device.name;
+    const name = /** @type {HTMLElement} */ (row.querySelector('.name'));
+    name.textContent = device.name;
+    name.title = device.name; // the full name on hover when it's cut off
+    const label = levelLabel(device.level);
+    const tag = /** @type {HTMLElement} */ (row.querySelector('.tag'));
+    tag.textContent = label;
+    tag.hidden = !label;
     /** @type {HTMLElement} */ (row.querySelector('.pct')).textContent = formatPercent(device.effective);
 
     const bar = /** @type {HTMLElement} */ (row.querySelector('.bar'));
@@ -62,6 +70,8 @@ function renderDevices(s) {
       bar.setAttribute('aria-valuetext', 'No battery level reported');
     } else {
       bar.setAttribute('aria-valuenow', String(device.effective));
+      const pct = formatPercent(device.effective);
+      bar.setAttribute('aria-valuetext', label ? `${pct}, ${label.toLowerCase()}` : pct);
     }
     // CSSOM, not a style attribute: allowed by the strict CSP.
     /** @type {HTMLElement} */ (row.querySelector('.fill')).style.width = `${device.effective ?? 0}%`;
@@ -151,6 +161,18 @@ els.form.addEventListener('change', async () => {
   }
 });
 els.form.addEventListener('submit', (e) => e.preventDefault());
+
+// ---- keyboard ----
+
+// Esc, or Cmd+W / Ctrl+W, closes the window. As a tray-only app it has no menu bar
+// that would provide Cmd+W on macOS.
+document.addEventListener('keydown', (e) => {
+  const closeShortcut = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'w';
+  if (e.key === 'Escape' || closeShortcut) {
+    e.preventDefault();
+    api.closeWindow();
+  }
+});
 
 // ---- start ----
 

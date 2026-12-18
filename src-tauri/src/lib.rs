@@ -3,6 +3,9 @@
 //! The app starts with no windows at all; the tray icon is its only permanent UI.
 //! Windows are created on demand and destroyed on close (PLAN §2), so the process
 //! must keep running with zero windows. See [`on_run_event`].
+//!
+//! If the tray icon can't be created, the main window stands in for it, and closing
+//! that window quits: a tray app without a tray must not keep running invisibly.
 
 pub mod backends;
 mod commands;
@@ -15,6 +18,7 @@ pub mod tray_icon_render;
 mod windows_ui;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent};
@@ -26,6 +30,9 @@ use crate::service::{AppState, State};
 
 /// Display name used in window titles, the tray tooltip and notifications.
 pub const APP_NAME: &str = "Plug Me Maybe";
+
+/// Set when the tray icon couldn't be created; see the module docs.
+static NO_TRAY: AtomicBool = AtomicBool::new(false);
 
 /// How much faster the monitor's clock runs in demo mode.
 const DEMO_TIME_FACTOR: f64 = 60.0;
@@ -93,6 +100,19 @@ pub fn run() {
     }
 
     let app = tauri::Builder::default()
+        // First, so a second launch hands over and exits before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Runs in the first instance when another one starts: show the window.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || windows_ui::open_main(&handle));
+        }))
+        // Start at login: a Launch Agent on macOS, the Run key on Windows, an XDG
+        // autostart entry on Linux. Off until the user ticks it in the tray menu.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name(APP_NAME)
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
@@ -146,7 +166,14 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let (app_state, refresh_rx) = AppState::new(state);
     app.manage(app_state);
 
-    tray::create(app.handle())?;
+    if let Err(e) = tray::create(app.handle()) {
+        eprintln!(
+            "tray: cannot create the tray icon ({e}); showing the window instead, and quitting \
+             when it closes. On Linux, install libayatana-appindicator3 (or libappindicator3)."
+        );
+        NO_TRAY.store(true, Ordering::Relaxed);
+        windows_ui::open_main(app.handle());
+    }
     service::start(app.handle().clone(), backend, refresh_rx);
     Ok(())
 }
@@ -154,9 +181,11 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 fn on_run_event(_app: &AppHandle, event: RunEvent) {
     // `code == None` means the last window was closed (a user-initiated close):
     // keep running in the tray. An explicit `app.exit(n)` (tray → Quit) has `Some(n)`.
+    // Without a tray, closing the window is the only way to quit, so let it.
     if let RunEvent::ExitRequested {
         code: None, api, ..
     } = event
+        && !NO_TRAY.load(Ordering::Relaxed)
     {
         api.prevent_exit();
     }

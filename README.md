@@ -3,9 +3,9 @@
 A small tray app for Linux, macOS and Windows that watches the battery level of your connected
 Bluetooth devices and warns you before one of them switches off.
 
-> **Status:** early development (phase 8 of 10). Tray, main window, notifications and alert cards
-> work, and real battery levels are read on Linux, Windows and macOS. Polish (autostart, single
-> instance) and final docs are still to come.
+> **Status:** early development (phase 9 of 10). Tray, main window, notifications, alert cards,
+> start at login and real battery levels on Linux, Windows and macOS all work. Final docs and
+> performance measurements are still to come.
 
 ## Run it
 
@@ -26,7 +26,19 @@ colored green, amber (low), red (critical) or grey (no data). Hover it to see ev
 Left-click it (or choose **Open window** from its menu) to open the main window, which lists the
 devices lowest first and holds the settings. Closing the window frees it completely; the app keeps
 running in the tray. Right-click the icon for the device list, **Open window**, **Refresh now**,
-**Pause alerts for 1 h** and **Quit**.
+**Pause alerts for 1 h**, **Start at login** and **Quit**. In the window, **Esc** or **⌘W** / **Ctrl+W**
+closes it.
+
+**Start at login** is off until you tick it. It registers the copy of the app that is running at
+that moment (under `cargo run`, the debug build in `target/`), so tick it in the build you mean to
+keep. It adds a Launch Agent on macOS (System Settings → General → Login Items lists it, and macOS
+shows a "Background Items Added" notice), a `Run` registry entry on Windows (Task Manager → Startup
+apps; for the current user, or for all users if the app runs as administrator), and
+`~/.config/autostart/Plug Me Maybe.desktop` on Linux. Unticking it
+removes the entry; removing it in the OS settings unticks the box.
+
+Only one copy runs at a time. Starting it again (also with `--demo`) just opens the running
+copy's window.
 
 When a device gets low you get one system notification; when it gets critical you also get a small
 card in the corner of the screen (top-right on macOS, bottom-right elsewhere) with **Remind me in

@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "The main window: read state, change settings, refresh, and receive devices-updated. No filesystem, shell or HTTP access.",
+  "description": "The main window: read state, change settings, refresh, close itself, and receive devices-updated. No filesystem, shell or HTTP access.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-close",
     "allow-get-state",
     "allow-set-settings",
     "allow-refresh-now"

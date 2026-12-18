@@ -343,3 +343,57 @@ This log records where the implementation differs from PLAN.md or fills in a det
   levels" (at the user's request), since `system_profiler` reports other devices' levels too. The
   README now says that a device without a % in the macOS Bluetooth menu can't be shown. A
   Bluetooth keyboard connected here reported no level in either source.
+
+## Phase 9: polish
+
+- **Start at login: `tauri-plugin-autostart` 2.7**, a tray checkbox ("Start at login"), off by
+  default.
+  - macOS uses the plugin's default, a Launch Agent. Checking it is a file-exists check, cheap
+    enough to re-read on every tray update. The AppleScript mode would run `osascript` on every
+    check and ask for Automation permission.
+  - The entry is named "Plug Me Maybe" on every OS.
+  - On Windows, `auto-launch` defaults to `Dynamic`: it tries the machine-wide `Run` key first,
+    which only succeeds when the app runs as administrator, then falls back to the current user's.
+    The Tauri plugin doesn't expose the mode. A tray app normally runs unelevated, so in practice
+    it's per user. The README says so.
+  - The checkbox is re-synced from `is_enabled()` on every tray update and right after a toggle,
+    so it follows changes made in the OS settings, and a failed toggle shows as the box flipping
+    back. Failures are logged.
+  - The plugin's own frontend commands (`enable`, `disable`, `is_enabled`) are **not** granted to
+    any window; only the tray toggles it.
+  - Not exercised here: enabling would add a real login item to this Mac and trigger macOS's
+    "Background Items Added" notice. Only the read path ran (no errors, box unticked). The toggle is
+    in docs/TESTING.md.
+- **Single instance: `tauri-plugin-single-instance` 2.5**, registered first. A second launch passes
+  control to the first copy, which opens its main window (on the main thread), then exits.
+  - The lock is named after the app identifier, so debug, release and bundled builds count as one
+    app, and so does `--demo`.
+  - Checked here: the second launch exited with 0 in 0.07 s while the first logged the handover. A
+    lock socket left behind by a force-killed copy didn't block the next start.
+- **New crates:** the two plugins plus `auto-launch`, `smappservice-rs`,
+  `objc2-service-management`, `objc2-security`, `windows-registry`, `dirs`, `nix`, `os_info`,
+  `cfg_aliases` and `android_system_properties` (most are only compiled on one OS).
+- **Pause alerts** already existed (tray checkbox, phase 3/4). Nothing to add.
+- **No tray, no crash:** if the tray icon can't be created (on Linux without an AppIndicator
+  library, for example), startup used to fail with an unhelpful panic. Now the app logs why, opens
+  the main window instead and quits when it closes, so it never runs invisibly. Checked with an
+  injected failure: no crash, the window fallback appeared.
+- **Accessibility:**
+  - **The level isn't shown by color alone:** low and critical rows show a "Low" / "Critical" tag
+    next to the %. The progress bar's `aria-valuetext` says "18 %, low".
+  - **Contrast, computed with the WCAG formula:**
+    - Every existing text/background pair passes AA; the lowest is 5.14:1.
+    - The bar colors fail as text (amber 2.27:1, red 4.39:1 on white), so the tags use darker
+      variants: light `#8a5a00` 5.93:1 and `#b3261e` 6.54:1; dark `#f0c050` 9.37:1 and `#ff8a80`
+      6.97:1.
+    - Number input borders were 1.35:1. They now use `--input-border`, at least 3:1 (WCAG 1.4.11)
+      in both themes.
+  - **Keyboard:** native controls with labels, a visible `:focus-visible` ring. Esc and ⌘W /
+    Ctrl+W close the main window, since a tray-only macOS app has no menu bar providing ⌘W. That
+    needs `core:window:allow-close`, granted to the main window only.
+  - **Screen readers:** the status live region is only written when its text changes, so it isn't
+    re-announced on every update. Truncated device names have the full name as a tooltip.
+  - **The alert card stays out of reach by design.** The plan requires it never to take focus,
+    so keyboard and screen-reader users can't reach its buttons. The same alert always arrives as a
+    system notification (when enabled). The tray's *Pause alerts for 1 h* silences everything, and
+    the card closes itself once the device charges.

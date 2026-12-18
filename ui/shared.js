@@ -30,6 +30,8 @@ export const api = Object.freeze({
   /** Saves settings; resolves to the settings as saved (clamped by the backend). */
   setSettings: (/** @type {Settings} */ settings) => tauri.core.invoke('set_settings', { settings }),
   refreshNow: () => tauri.core.invoke('refresh_now'),
+  /** Closes the calling window (the app keeps running in the tray). */
+  closeWindow: () => tauri.window.getCurrentWindow().close(),
 
   // Alert cards: each acts on the calling card's own alert.
   /** @returns {Promise<AlertCard | null>} */
@@ -90,6 +92,12 @@ export function detailLine(/** @type {DeviceView} */ device) {
   const parts = names.map((name) => `${name} ${formatPercent(device.components[name])}`);
   if (device.minutesLeft != null) parts.push(formatShortTimeLeft(device.minutesLeft));
   return parts.join(' · ');
+}
+
+/** "Low" / "Critical", or "" when the level needs no warning. Shown as text so the
+ * level never depends on color alone. */
+export function levelLabel(/** @type {Level | null} */ level) {
+  return level === 'low' ? 'Low' : level === 'critical' ? 'Critical' : '';
 }
 
 /** CSS class for a level; `level-unknown` when there is no data. */
