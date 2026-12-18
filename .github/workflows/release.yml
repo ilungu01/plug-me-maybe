@@ -1,0 +1,171 @@
+# Builds Plug Me Maybe for macOS, Windows and Linux on GitHub's machines.
+#
+# It runs only when asked, never on an ordinary push:
+# - "Run workflow" on the Actions tab: a trial build. The installers are attached to the run as
+#   artifacts (kept 14 days) and nothing is published.
+# - Pushing a version tag such as v0.1.0: the same build, then a *draft* GitHub Release holding
+#   the installers. Nothing is public until someone presses Publish on it.
+#
+# The apps are not signed with a paid certificate; .github/release-notes.md tells people how to
+# open them anyway. See docs/DECISIONS.md, "Release builds".
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with the tauri crate in src-tauri/Cargo.toml.
+  TAURI_CLI_VERSION: 2.13.1
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare the version numbers
+        id: read
+        run: |
+          app=$(jq -r .version src-tauri/tauri.conf.json)
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml)
+          echo "tauri.conf.json: $app, Cargo.toml: $crate"
+          if [ "$app" != "$crate" ]; then
+            echo "::error::src-tauri/tauri.conf.json ($app) and src-tauri/Cargo.toml ($crate) disagree"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match the app version (v$app)"
+            exit 1
+          fi
+          echo "version=$app" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      # One OS failing shouldn't throw away the others' installers.
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-universal # one app for Apple Silicon and Intel Macs
+            os: macos-latest
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+            bundles: dmg
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            bundles: nsis
+          - name: linux-x64 # glibc 2.39: Ubuntu 24.04, Debian 13, Fedora 40 or newer
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            libdbus-1-dev librsvg2-dev patchelf file xdg-utils
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add --toolchain stable ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # npx fetches the prebuilt Tauri CLI in seconds; `cargo install tauri-cli` would compile it
+      # for several minutes on every machine.
+      - name: Build the installers
+        run: >-
+          npx --yes "@tauri-apps/cli@${TAURI_CLI_VERSION}" build --ci
+          --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+
+      # Fixed file names, so the latest release's files always have the same download links.
+      - name: Collect the installers
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundle="target/${{ matrix.target }}/release/bundle"
+          mkdir -p dist
+          take() { # take <glob> <new name>: copy the one file the glob matches
+            local found=($1)
+            if [ "${#found[@]}" -ne 1 ]; then
+              echo "::error::expected one file for $1, found ${#found[@]}"
+              exit 1
+            fi
+            cp "${found[0]}" "dist/$2"
+          }
+          case "${{ matrix.name }}" in
+            macos-universal)
+              take "$bundle/dmg/*.dmg" plug-me-maybe-macos-universal.dmg ;;
+            windows-x64)
+              take "$bundle/nsis/*-setup.exe" plug-me-maybe-windows-x64-setup.exe ;;
+            linux-x64)
+              take "$bundle/appimage/*.AppImage" plug-me-maybe-linux-x86_64.AppImage
+              take "$bundle/deb/*.deb" plug-me-maybe-linux-amd64.deb ;;
+          esac
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plug-me-maybe-${{ needs.version.outputs.version }}-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Draft the release
+    # Only for version tags, and only when every OS built.
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: plug-me-maybe-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft --verify-tag \
+            --title "Plug Me Maybe $VERSION" \
+            --notes-file .github/release-notes.md

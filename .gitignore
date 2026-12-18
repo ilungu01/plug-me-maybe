@@ -15,3 +15,6 @@ Thumbs.db
 .zed/
 *.swp
 *~
+
+# Claude Code worktrees (separate checkouts used by parallel sessions)
+.claude/worktrees/

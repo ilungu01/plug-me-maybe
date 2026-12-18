@@ -95,3 +95,20 @@ Terminal in System Settings → Notifications.
 
 ## Lifecycle
 - [ ] *Quit* from the tray ends the process.
+
+## Release builds
+- [ ] Actions tab → **Release** → **Run workflow** on `master`: all four jobs go green. The run
+      page offers one artifact per system.
+- [ ] macOS: the `.dmg` opens. Drag the app to Applications, then open it. It's refused once;
+      **Open Anyway** in Privacy & Security starts it. The menu bar icon appears, with no Dock
+      icon, and notifications show "Plug Me Maybe" (not Terminal) as the sender.
+- [ ] macOS on an Intel Mac, if you have one: the same `.dmg` works.
+- [ ] Windows: `setup.exe` installs without an administrator prompt (after SmartScreen's
+      **Run anyway**). The tray icon appears, it's listed in Settings → Apps, and it uninstalls
+      from there.
+- [ ] Linux: the AppImage runs after `chmod +x` (the artifact's zip drops the executable bit),
+      and `sudo apt install ./….deb` installs it. The tray icon appears with BlueZ levels.
+- [ ] Release: bump the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, then
+      tag `vX.Y.Z` and push the tag. A draft release appears with the four files and the notes
+      from `.github/release-notes.md`. A tag that doesn't match the version fails in the first
+      job.

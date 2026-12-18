@@ -4,8 +4,16 @@ A small tray app for Linux, macOS and Windows that watches the battery level of 
 Bluetooth devices and warns you before one of them switches off.
 
 > **Status:** early development (phase 9 of 10). Tray, main window, notifications, alert cards,
-> start at login and real battery levels on Linux, Windows and macOS all work. Final docs and
-> performance measurements are still to come.
+> start at login and real battery levels are written for Linux, Windows and macOS. They've been
+> tested on macOS; the Windows and Linux versions are type-checked but not yet tried on real
+> machines. Final docs and performance measurements are still to come.
+
+## Download
+
+Ready-made installers for macOS, Windows and Linux appear on the
+[Releases page](https://github.com/ilungu01/plug-me-maybe/releases) once a version is published.
+The notes there say which file to pick and how to open the app the first time. It isn't signed
+with a paid certificate, so macOS and Windows warn once. To build it yourself instead, read on.
 
 ## Run it
 
@@ -60,6 +68,17 @@ argument):
 - `scripts/check-windows.sh`: Windows (`x86_64-pc-windows-msvc`). Needs `rustup`.
 
 They link and run nothing, so they can't replace testing on that OS.
+
+### Making a release
+
+The installers are built on GitHub by `.github/workflows/release.yml`, which runs only when asked:
+
+- **Trial build:** on the repo's Actions tab, pick **Release → Run workflow**. After about 20–30
+  minutes the run page offers the installers for download (kept 14 days). Nothing is published.
+- **Release:** set the new version in both `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`,
+  commit, then tag and push the tag (`git tag v0.2.0 && git push origin v0.2.0`). The workflow
+  builds everything and creates a **draft** release. Check it on the Releases page and press
+  **Publish**.
 
 ## Where the battery levels come from
 

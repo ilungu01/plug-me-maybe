@@ -397,3 +397,47 @@ This log records where the implementation differs from PLAN.md or fills in a det
     so keyboard and screen-reader users can't reach its buttons. The same alert always arrives as a
     system notification (when enabled). The tray's *Pause alerts for 1 h* silences everything, and
     the card closes itself once the device charges.
+
+## Release builds
+
+- **Why:** people who aren't developers should get the app without installing Rust and build tools.
+  The goal is "clone → start" (option A). This first step makes ready-made installers on GitHub.
+  The start scripts that download them come after the installers are confirmed to run.
+- **A workflow that runs only on request, not CI:** `.github/workflows/release.yml` runs in two
+  cases:
+  - "Run workflow" on the Actions tab: a trial build. The installers are kept as run artifacts for
+    14 days, and nothing is published.
+  - Pushing a `v*` tag: the same build, then a **draft** GitHub Release. A person presses Publish.
+  - Nothing runs on ordinary pushes or pull requests.
+  - A first job checks that `tauri.conf.json` and `Cargo.toml` agree on the version, and that the
+    tag matches it, before spending ~20 minutes on builds.
+  - A release is only drafted if all three systems built. A trial run keeps whatever did build
+    (`fail-fast: false`).
+- **What gets built:**
+  - **macOS:** one universal `.dmg` for Apple Silicon and Intel.
+  - **Windows x64:** the NSIS `setup.exe`. Tauri's default installs it for the current user, with
+    no administrator rights, and fetches WebView2 if it's missing.
+  - **Linux x64:** an AppImage plus a `.deb`. They're built on `ubuntu-24.04`, so they need glibc
+    2.39: Ubuntu 24.04, Debian 13, Fedora 40 or newer. The `ubuntu-22.04` runners would have
+    covered older systems, but GitHub retires them in April 2027.
+  - ARM Windows and Linux can be added later; GitHub has free ARM runners for public repos.
+- **File names are fixed** (`plug-me-maybe-macos-universal.dmg` and so on), so
+  `releases/latest/download/<name>` always points at the newest version. The start scripts will
+  rely on that.
+- **The Tauri CLI comes through `npx`, pinned to the `tauri` crate's version (2.13.1).** GitHub's
+  runners all have Node, and it fetches a prebuilt CLI in seconds, where `cargo install tauri-cli`
+  would compile for minutes on every machine. Developers still need neither Node nor the CLI to
+  run the app.
+- **No paid signing:**
+  - **macOS:** `bundle.macOS.signingIdentity` is `"-"`, an ad-hoc signature. Apple Silicon refuses
+    to run downloaded code with no signature at all; with an ad-hoc one, Privacy & Security offers
+    "Open Anyway".
+  - **Windows:** SmartScreen warns once ("More info → Run anyway").
+  - **Linux:** nothing to sign.
+  - The release notes (`.github/release-notes.md`) walk people through all three.
+  - Removing the warnings would take Apple's Developer Program ($99 a year) for notarization, and
+    a Windows code-signing certificate.
+- **Not verified yet:** the workflow hasn't run. Its first run will be the first time the Windows
+  and Linux versions are linked and bundled, and the first bundling on any system: the Tauri CLI
+  isn't installed on the development Mac, so nothing has been bundled locally. Expect a round of
+  fixes.
