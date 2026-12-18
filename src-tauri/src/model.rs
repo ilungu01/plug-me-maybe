@@ -106,9 +106,87 @@ pub struct Alert {
     pub minutes_left: Option<f64>,
 }
 
+/// A device as the tray and the window show it: the backend's data plus what the
+/// monitor derived from it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    #[serde(flatten)]
+    pub device: Device,
+    /// [`Device::effective_battery`].
+    pub effective: Option<u8>,
+    pub level: Option<Level>,
+    /// Whole minutes until it switches off, once an estimate exists.
+    pub minutes_left: Option<f64>,
+}
+
+impl DeviceView {
+    pub fn new(device: Device, th: Thresholds, minutes_left: Option<f64>) -> Self {
+        let effective = device.effective_battery();
+        Self {
+            level: effective.map(|b| th.level(b)),
+            effective,
+            minutes_left: minutes_left.map(f64::round),
+            device,
+        }
+    }
+}
+
+/// Lowest effective level first, devices without a level last, then by name.
+pub fn sort_lowest_first(views: &mut [DeviceView]) {
+    views.sort_by(|a, b| {
+        let key = |v: &DeviceView| {
+            (
+                v.effective.is_none(),
+                v.effective,
+                v.device.name.to_lowercase(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_view_derives_level_and_rounds_minutes() {
+        let view = DeviceView::new(Device::new("a", "Mouse", Some(18), "test"), TH, Some(53.6));
+        assert_eq!(view.effective, Some(18));
+        assert_eq!(view.level, Some(Level::Low));
+        assert_eq!(view.minutes_left, Some(54.0));
+
+        let unknown = DeviceView::new(Device::new("b", "Speaker", None, "test"), TH, None);
+        assert_eq!((unknown.effective, unknown.level), (None, None));
+    }
+
+    #[test]
+    fn device_view_serializes_flat() {
+        let view = DeviceView::new(Device::new("a", "Mouse", Some(18), "test"), TH, None);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["id"], "a");
+        assert_eq!(json["name"], "Mouse");
+        assert_eq!(json["effective"], 18);
+        assert_eq!(json["level"], "low");
+    }
+
+    #[test]
+    fn sorts_lowest_first_with_unknown_last() {
+        let view = |id: &str, name: &str, b: Option<u8>| {
+            DeviceView::new(Device::new(id, name, b, "test"), TH, None)
+        };
+        let mut views = vec![
+            view("1", "Speaker", None),
+            view("2", "keyboard", Some(72)),
+            view("3", "Mouse", Some(18)),
+            view("4", "Alpha", Some(72)),
+            view("5", "Amp", None),
+        ];
+        sort_lowest_first(&mut views);
+        let ids: Vec<_> = views.iter().map(|v| v.device.id.as_str()).collect();
+        assert_eq!(ids, ["3", "4", "2", "5", "1"]);
+    }
 
     const TH: Thresholds = Thresholds {
         low: 20,

@@ -4,31 +4,138 @@
 //! Windows are created on demand and destroyed on close (PLAN §2), so the process
 //! must keep running with zero windows. See [`on_run_event`].
 
+pub mod backends;
 pub mod model;
 pub mod monitor;
+pub mod service;
 pub mod settings;
 mod tray;
+pub mod tray_icon_render;
 
-use tauri::{App, AppHandle, RunEvent};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::{App, AppHandle, Manager, RunEvent};
+
+use crate::backends::Backend;
+use crate::backends::demo::DemoBackend;
+use crate::monitor::{Monitor, ScaledClock, SystemClock};
+use crate::service::{AppState, State};
 
 /// Display name used in window titles, the tray tooltip and notifications.
 pub const APP_NAME: &str = "Plug Me Maybe";
 
+/// How much faster the monitor's clock runs in demo mode.
+const DEMO_TIME_FACTOR: f64 = 60.0;
+
+/// Command-line options. Parsed by hand to avoid a CLI crate.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Args {
+    /// `--demo`: fake devices that drain quickly, time runs 60× faster.
+    pub demo: bool,
+    /// `--interval <secs>`: poll interval override (not saved).
+    pub interval: Option<u32>,
+    /// `--version`: print the version and exit.
+    pub version: bool,
+}
+
+/// Accepted range for `--interval`. Wider than the settings range so developers
+/// can poll fast.
+const CLI_INTERVAL_RANGE: std::ops::RangeInclusive<u32> = 1..=3600;
+
+impl Args {
+    /// Parses the arguments after the program name. Never fails: problems become
+    /// warnings, because the OS or the autostart entry may pass arguments we don't
+    /// know (e.g. macOS's `-psn_…`).
+    pub fn parse<I: IntoIterator<Item = String>>(args: I) -> (Self, Vec<String>) {
+        let mut parsed = Self::default();
+        let mut warnings = Vec::new();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let (flag, inline_value) = match arg.split_once('=') {
+                Some((flag, value)) => (flag.to_owned(), Some(value.to_owned())),
+                None => (arg.clone(), None),
+            };
+            match flag.as_str() {
+                "--demo" => parsed.demo = true,
+                "--version" | "-V" => parsed.version = true,
+                "--interval" => {
+                    let value = inline_value.or_else(|| args.next());
+                    match value.as_deref().map(str::parse::<u32>) {
+                        Some(Ok(secs)) if CLI_INTERVAL_RANGE.contains(&secs) => {
+                            parsed.interval = Some(secs);
+                        }
+                        _ => warnings.push(format!(
+                            "ignoring --interval {}: expected seconds between {} and {}",
+                            value.unwrap_or_default(),
+                            CLI_INTERVAL_RANGE.start(),
+                            CLI_INTERVAL_RANGE.end()
+                        )),
+                    }
+                }
+                _ => warnings.push(format!("ignoring unknown argument {arg:?}")),
+            }
+        }
+        (parsed, warnings)
+    }
+}
+
 pub fn run() {
+    let (args, warnings) = Args::parse(std::env::args().skip(1));
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    if args.version {
+        println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     let app = tauri::Builder::default()
-        .setup(setup)
+        .setup(move |app| setup(app, &args))
         .build(tauri::generate_context!())
         .expect("error while building the Tauri application");
 
     app.run(on_run_event);
 }
 
-fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Run as an accessory app on macOS: no Dock icon, no app menu.
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+    let settings_path = match app.path().app_config_dir() {
+        Ok(dir) => Some(settings::path_in(&dir)),
+        Err(e) => {
+            eprintln!("settings: no config folder ({e}); settings won't be saved");
+            None
+        }
+    };
+    let settings = settings_path
+        .as_deref()
+        .map(settings::load)
+        .unwrap_or_default();
+
+    let (backend, monitor, mut interval): (Arc<dyn Backend>, Monitor, Option<Duration>) =
+        if args.demo {
+            (
+                Arc::new(DemoBackend::new()),
+                Monitor::new(ScaledClock::new(DEMO_TIME_FACTOR)),
+                Some(service::DEMO_INTERVAL),
+            )
+        } else {
+            (backends::platform(), Monitor::new(SystemClock), None)
+        };
+    if let Some(secs) = args.interval {
+        interval = Some(Duration::from_secs(secs.into()));
+    }
+
+    let mut state = State::new(settings, settings_path, monitor);
+    state.interval_override = interval;
+    let (app_state, refresh_rx) = AppState::new(state);
+    app.manage(app_state);
+
     tray::create(app.handle())?;
+    service::start(app.handle().clone(), backend, refresh_rx);
     Ok(())
 }
 
@@ -40,5 +147,60 @@ fn on_run_event(_app: &AppHandle, event: RunEvent) {
     } = event
     {
         api.prevent_exit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> (Args, Vec<String>) {
+        Args::parse(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn no_arguments_give_defaults() {
+        assert_eq!(parse(&[]), (Args::default(), vec![]));
+    }
+
+    #[test]
+    fn parses_all_flags() {
+        let (args, warnings) = parse(&["--demo", "--interval", "45", "--version"]);
+        assert!(warnings.is_empty());
+        assert_eq!(
+            args,
+            Args {
+                demo: true,
+                interval: Some(45),
+                version: true,
+            }
+        );
+    }
+
+    #[test]
+    fn accepts_inline_interval() {
+        assert_eq!(parse(&["--interval=5"]).0.interval, Some(5));
+    }
+
+    #[test]
+    fn bad_interval_is_ignored_with_a_warning() {
+        let cases: [&[&str]; 4] = [
+            &["--interval"],
+            &["--interval", "abc"],
+            &["--interval", "0"],
+            &["--interval=99999"],
+        ];
+        for bad in cases {
+            let (args, warnings) = parse(bad);
+            assert_eq!(args.interval, None, "{bad:?}");
+            assert_eq!(warnings.len(), 1, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_arguments_are_ignored_with_a_warning() {
+        let (args, warnings) = parse(&["-psn_0_12345", "--demo"]);
+        assert!(args.demo);
+        assert_eq!(warnings, ["ignoring unknown argument \"-psn_0_12345\""]);
     }
 }

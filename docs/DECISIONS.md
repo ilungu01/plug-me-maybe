@@ -52,3 +52,37 @@ This log records where the implementation differs from PLAN.md or fills in a det
     denial is left to phase 5.
 - **No new crates:** `serde`/`serde_json` were already in the dependency tree through Tauri. The
   tests use a small temp-dir helper instead of `tempfile`.
+
+## Phase 3: demo backend, service loop, tray
+
+- **Tray updates always run on the main thread** (`app.run_on_main_thread`). Tauri's tray and menu
+  calls block a background thread until the main thread runs them. If the service updated the tray
+  directly while a menu handler on the main thread waited for the same lock, the app would
+  deadlock. The app-state lock is never held across a tray or window call.
+- **Parts of phase 9 came early:** *Refresh now* and *Pause alerts for 1 h* are in the tray menu
+  already, because the monitor and the service loop support them and they cost a few lines.
+  *Pause* is a checkbox that also resumes, and the tooltip says "Alerts paused". *Open window*
+  (phase 4) and *Start at login* (phase 9) are not in the menu yet.
+- **Demo levels are a function of elapsed time** (one step per 3 s), not of how often the backend
+  is read, so *Refresh now* doesn't speed up the drain. A device that runs empty is "recharged" to
+  100 % and drains again. That also exercises history clearing and recovery.
+- **Demo earbuds** drain Left 0.8, Right 1.0 and Case 0.25 % per tick. The plan only says
+  "draining".
+- **`--interval` accepts 1–3600 s** (the setting accepts 30–900), so developers can poll fast. It
+  also overrides demo's 3 s tick. Unknown arguments only print a warning, because macOS and
+  autostart entries can pass arguments of their own.
+- **The read runs on `spawn_blocking` for every backend,** including the cheap demo one. The extra
+  thread hop costs microseconds and keeps the loop the same for all backends.
+- **A failed read clears the device list and shows the error.** Stale levels would mislead. The
+  loop keeps polling, so it recovers on its own.
+- **`devices-updated` (phase 4) and notifications (phase 5)** are stubs in `service::tick`. For
+  now, alerts are printed to stderr, which shows the pipeline working in `cargo run -- --demo`.
+- **The tray icon** is 64 px on macOS (drawn at 2× on Retina) and 32 px elsewhere. Its nub has a
+  white core like the body, so it shows on dark bars too. `icon_as_template` is deprecated in
+  Tauri 2.13 and non-template is already the default, so it isn't called.
+- **Tooltips are cut at 127 characters** (the Windows limit), dropping whole lines and ending with
+  "…".
+- **Without `--demo` this phase shows an error line** ("isn't supported on this OS yet. Try
+  --demo"), until phases 6–8 add the real backends.
+- **New crates:** `anyhow` and `tokio` (`sync`, `time`, `macros`). Both were already in the
+  dependency tree through Tauri.
