@@ -506,3 +506,38 @@ This log records where the implementation differs from PLAN.md or fills in a det
 - **Not verified:** none of this has run on Windows or against the mouse. `scripts/check-windows.sh`
   type-checks and lints the FFI, and the protocol logic is unit-tested with a scripted transport
   on every OS.
+
+## Fix: the Windows Bluetooth read failed
+
+- **What happened:** on the first real Windows machine, every read failed with "Couldn't read
+  Bluetooth devices from Windows (DevGetObjects failed: 0x80070057)". 0x80070057 is
+  `E_INVALIDARG`: Windows rejected an argument of the device-node query. That query filtered on
+  `IsPresent`, plus an OR group of three ignore-case comparisons on the enumerator name, and asked
+  for the name and the Bluetooth battery property.
+- **Cause not pinned down:** every piece of that query matches a pattern known to work on real
+  Windows:
+  - Wine's `DevGetObjects` tests, which run against real Windows, accept boolean comparisons, OR
+    groups next to other clauses, and ignore-case string comparisons.
+  - System Informer runs an ignore-case string filter on device nodes.
+  - The sizes and constants match the Windows headers.
+  - One thing the tests do show: Windows 11 checks that a value's size matches its type exactly,
+    which Windows 10 didn't. Ours do match.
+- **The fix doesn't depend on finding the cause:**
+  - **Levels and names come from the Configuration Manager (CfgMgr32).** It lists the device IDs
+    per enumerator (`CM_Get_Device_ID_List`), locates each one, which skips devices that aren't
+    present, and reads `DEVPKEY_NAME` (falling back to the friendly name) and the battery property
+    (`CM_Get_DevNode_Property`). It's the long-standing API Device Manager-style tools use, with no
+    filter expressions to get wrong.
+    - An enumerator that can't be listed is skipped; one that never had a device may not exist.
+      Only all three failing is an error.
+  - **The connection-state query makes one call per protocol** (classic, LE) instead of using an OR
+    group. That leaves only plain ANDed comparisons, the shape Wine's tests show Windows accepts.
+    It still fails open: if it fails, every device with a level is shown.
+  - **The dongle is read even when the Bluetooth part fails.** Before, the failure ended the read
+    before the dongle check, so the mouse couldn't show either. If Bluetooth fails and the mouse is
+    there, the mouse is shown and the error is only logged; with no mouse, the error is shown as
+    before.
+  - **Bluetooth problems are logged too**, each one once, in the same file as the dongle's trace:
+    `%TEMP%\plug-me-maybe-hedgehog-case.log`, lines starting with `bluetooth:`.
+- **Still unverified:** like the first version, this is type-checked and linted for Windows but
+  hasn't run there yet.

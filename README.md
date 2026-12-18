@@ -113,7 +113,8 @@ available" and keeps retrying.
 The app reads the battery level Windows itself shows in **Settings → Bluetooth & devices**. If
 Windows shows no percentage for a device, the app can't either. A device that is paired but not
 connected is hidden, even though Windows keeps its last level. Needs Windows 10 version 1809 or
-newer (every supported Windows qualifies).
+newer (every supported Windows qualifies). Problems reading Bluetooth are also written to
+`%TEMP%\plug-me-maybe-hedgehog-case.log`, on lines starting with `bluetooth:`.
 
 **HyperX Pulsefire Haste 2 Core Wireless on its 2.4 GHz dongle (the hedgehog-case flow):**
 Windows never learns this mouse's level, so when the dongle (USB `03F0:0AB5`) is plugged in, the

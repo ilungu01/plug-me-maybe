@@ -9,14 +9,23 @@
 //!   endpoints* (`System.Devices.Aep.IsConnected`), the objects Settings lists. They
 //!   also carry the device's display name, including a rename in Settings.
 //!
-//! Both come from one documented API, `DevGetObjects` (Windows 10 1809+): two calls
-//! per read, no change events (a read takes milliseconds, so the interval poll is
-//! enough). Only paired endpoints are queried, which never starts a Bluetooth scan.
+//! How they're read:
+//! - **Levels:** the Configuration Manager (CfgMgr32), the long-standing device API:
+//!   device IDs per enumerator, located (which skips devices that aren't present), then
+//!   their name and level.
+//! - **Connection state:** `DevGetObjects` (Windows 10 1809+) on the endpoints, one query
+//!   per protocol. Only paired endpoints are queried, which never starts a Bluetooth scan.
+//!
+//! The first version read the nodes with one filtered `DevGetObjects` query too. On a
+//! real Windows machine that query failed with `E_INVALIDARG`, for a reason not pinned
+//! down; see docs/DECISIONS.md, "Fix: the Windows Bluetooth read failed". There are no
+//! change events: a read takes milliseconds, so the interval poll is enough.
 //!
 //! **Plus the hedgehog-case flow** ([`super::hedgehog_case`]): a third `DevGetObjects`
 //! call looks for the HyperX dongle's HID interfaces by USB ID. If it is plugged in, the
 //! backend opens its vendor collection and asks the mouse's level, and the mouse is
-//! added to the Bluetooth devices. Without the dongle, a read is exactly the Bluetooth
+//! added to the Bluetooth devices. It doesn't depend on the Bluetooth read: if that
+//! fails, the mouse is still shown. Without the dongle, a read is exactly the Bluetooth
 //! read above.
 //!
 //! The parsing below is pure and compiled on every OS so it is tested everywhere;
@@ -88,6 +97,16 @@ pub fn endpoint_address(device_address: Option<&str>, object_id: &str) -> Option
     device_address
         .and_then(normalize_mac)
         .or_else(|| object_id.rsplit('-').next().and_then(normalize_mac))
+}
+
+/// The strings of a Windows multi-string list (`REG_MULTI_SZ` layout): NUL-separated,
+/// ended by an empty string. Anything after the end is ignored.
+pub fn split_multi_sz(buffer: &[u16]) -> Vec<String> {
+    buffer
+        .split(|&unit| unit == 0)
+        .take_while(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
 }
 
 fn non_empty(name: Option<&str>) -> Option<&str> {
@@ -165,11 +184,15 @@ mod ffi {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use tokio::sync::mpsc;
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GETIDLIST_FILTER_ENUMERATOR, CM_Get_DevNode_PropertyW, CM_Get_Device_ID_List_SizeW,
+        CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_BUFFER_SMALL,
+        CR_SUCCESS,
+    };
     use windows_sys::Win32::Devices::DeviceQuery::{
         DEV_OBJECT, DEV_OBJECT_TYPE, DEVPROP_FILTER_EXPRESSION, DEVPROP_OPERATOR,
-        DEVPROP_OPERATOR_EQUALS, DEVPROP_OPERATOR_EQUALS_IGNORE_CASE, DEVPROP_OPERATOR_OR_CLOSE,
-        DEVPROP_OPERATOR_OR_OPEN, DevFreeObjects, DevGetObjects, DevObjectTypeAEP,
-        DevObjectTypeDevice, DevObjectTypeDeviceInterface, DevQueryFlagNone,
+        DEVPROP_OPERATOR_EQUALS, DevFreeObjects, DevGetObjects, DevObjectTypeAEP,
+        DevObjectTypeDeviceInterface, DevQueryFlagNone,
     };
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
         DEVPKEY_DeviceInterface_HID_ProductId, DEVPKEY_DeviceInterface_HID_UsagePage,
@@ -178,7 +201,7 @@ mod ffi {
         PHIDP_PREPARSED_DATA,
     };
     use windows_sys::Win32::Devices::Properties::{
-        DEVPKEY_Device_EnumeratorName, DEVPKEY_Device_IsPresent, DEVPKEY_DeviceInterface_ClassGuid,
+        DEVPKEY_Device_FriendlyName, DEVPKEY_DeviceInterface_ClassGuid,
         DEVPKEY_DeviceInterface_Enabled, DEVPKEY_NAME, DEVPROP_BOOLEAN, DEVPROP_STORE_SYSTEM,
         DEVPROP_TRUE, DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_GUID,
         DEVPROP_TYPE_STRING, DEVPROP_TYPE_UINT16, DEVPROPCOMPKEY, DEVPROPERTY, DEVPROPTYPE,
@@ -197,7 +220,7 @@ mod ffi {
     use windows_sys::Win32::System::Threading::CreateEventW;
     use windows_sys::core::GUID;
 
-    use super::{ENUMERATORS, Endpoint, Node, endpoint_address, merge};
+    use super::{ENUMERATORS, Endpoint, Node, endpoint_address, merge, split_multi_sz};
     use crate::backends::hedgehog_case::{self, HidInterface, Transport};
     use crate::backends::{Backend, ReadRequest};
     use crate::model::Device;
@@ -219,17 +242,34 @@ mod ffi {
     }
 
     pub struct WindowsBackend {
-        /// Log the missing connection state once, not on every read.
-        warned: AtomicBool,
+        /// The last Bluetooth problem logged, so a lasting one is logged once.
+        bluetooth_problem: Mutex<Option<String>>,
         hedgehog_case: HedgehogCase,
     }
 
     impl WindowsBackend {
         pub fn new() -> Self {
             Self {
-                warned: AtomicBool::new(false),
+                bluetooth_problem: Mutex::new(None),
                 hedgehog_case: HedgehogCase::new(),
             }
+        }
+
+        /// Logs a Bluetooth problem when it differs from the last one; `None` clears it.
+        /// It goes to the same diagnostics file as the dongle's trace, so one file has
+        /// the whole picture.
+        fn report_bluetooth(&self, problem: Option<String>) {
+            let mut last = self
+                .bluetooth_problem
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(problem) = &problem
+                && last.as_ref() != Some(problem)
+            {
+                self.hedgehog_case
+                    .log_line(&format!("bluetooth: {problem}"));
+            }
+            *last = problem;
         }
     }
 
@@ -241,22 +281,34 @@ mod ffi {
 
     impl Backend for WindowsBackend {
         fn read(&self, _request: &ReadRequest) -> anyhow::Result<Vec<Device>> {
-            let nodes = read_nodes().map_err(|e| {
-                anyhow::anyhow!("Couldn't read Bluetooth devices from Windows ({e})")
-            })?;
-            let endpoints = match read_endpoints() {
-                Ok(endpoints) => Some(endpoints),
+            // The dongle doesn't need Bluetooth, so it's read even if Bluetooth fails.
+            let mouse = self.hedgehog_case.read();
+            let nodes = match read_nodes() {
+                Ok(nodes) => nodes,
                 Err(e) => {
-                    if !self.warned.swap(true, Ordering::Relaxed) {
-                        eprintln!(
-                            "windows: can't tell which devices are connected ({e}); showing all"
-                        );
-                    }
+                    let message = format!("Couldn't read Bluetooth devices from Windows ({e})");
+                    self.report_bluetooth(Some(message.clone()));
+                    // With the mouse to show, show it rather than only the error.
+                    return match mouse {
+                        Some(mouse) => Ok(vec![mouse]),
+                        None => Err(anyhow::anyhow!(message)),
+                    };
+                }
+            };
+            let endpoints = match read_endpoints() {
+                Ok(endpoints) => {
+                    self.report_bluetooth(None);
+                    Some(endpoints)
+                }
+                Err(e) => {
+                    self.report_bluetooth(Some(format!(
+                        "can't tell which devices are connected ({e}); showing all"
+                    )));
                     None
                 }
             };
             let mut devices = merge(&nodes, endpoints.as_deref());
-            devices.extend(self.hedgehog_case.read());
+            devices.extend(mouse);
             Ok(devices)
         }
 
@@ -367,6 +419,12 @@ mod ffi {
                 self.wake_at(at);
             }
             poll.device
+        }
+
+        /// Adds a line to the diagnostics file.
+        fn log_line(&self, text: &str) {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.log.line(text);
         }
 
         /// Asks the service for a read at `at` (one timer at a time).
@@ -730,48 +788,128 @@ mod ffi {
         format!("{}{more} ({} bytes)", shown.join(" "), report.len())
     }
 
-    /// Present Bluetooth device nodes with their name and battery level.
+    /// Present Bluetooth device nodes with their name and battery level, from the
+    /// Configuration Manager. An enumerator that can't be listed is skipped (one that
+    /// has never had a device may not exist at all); only all of them failing is an
+    /// error.
     fn read_nodes() -> Result<Vec<Node>, String> {
-        let present: DEVPROP_BOOLEAN = DEVPROP_TRUE;
-        let enumerators: Vec<Vec<u16>> = ENUMERATORS.iter().map(|e| wide(e)).collect();
-        let mut filter = vec![
-            equals(DEVPKEY_Device_IsPresent, DEVPROP_TYPE_BOOLEAN, &present),
-            logical(DEVPROP_OPERATOR_OR_OPEN),
-        ];
-        for name in &enumerators {
-            filter.push(string_equals_ignore_case(
-                DEVPKEY_Device_EnumeratorName,
-                name,
-            ));
+        let mut nodes = Vec::new();
+        let mut failures = Vec::new();
+        for enumerator in ENUMERATORS {
+            match device_ids(enumerator) {
+                Ok(ids) => nodes.extend(ids.into_iter().filter_map(present_node)),
+                Err(e) => failures.push(format!("{enumerator}: {e}")),
+            }
         }
-        filter.push(logical(DEVPROP_OPERATOR_OR_CLOSE));
+        if failures.len() == ENUMERATORS.len() {
+            return Err(failures.join("; "));
+        }
+        Ok(nodes)
+    }
 
-        let objects = Objects::query(
-            DevObjectTypeDevice,
-            &[DEVPKEY_NAME, DEVPKEY_BLUETOOTH_BATTERY],
-            &filter,
-        )?;
-        Ok(objects
-            .iter()
-            .map(|object| Node {
-                // A device object's ID is its instance ID.
-                instance_id: object_id(object),
-                name: string_prop(object, &DEVPKEY_NAME),
-                battery: byte_prop(object, &DEVPKEY_BLUETOOTH_BATTERY),
-            })
-            .collect())
+    /// The instance IDs under one enumerator, present or not.
+    fn device_ids(enumerator: &str) -> Result<Vec<String>, String> {
+        let filter = wide(enumerator);
+        // A device can appear between the two calls; then the list doesn't fit.
+        for _ in 0..3 {
+            let mut len = 0u32;
+            // SAFETY: `filter` is NUL-terminated and `len` is written by the call.
+            let cr = unsafe {
+                CM_Get_Device_ID_List_SizeW(
+                    &mut len,
+                    filter.as_ptr(),
+                    CM_GETIDLIST_FILTER_ENUMERATOR,
+                )
+            };
+            if cr != CR_SUCCESS {
+                return Err(format!("CM_Get_Device_ID_List_Size failed (CR {cr})"));
+            }
+            if len == 0 {
+                return Ok(Vec::new());
+            }
+            let mut buffer = vec![0u16; len as usize];
+            // SAFETY: `buffer` holds `len` UTF-16 units, the size the call was given.
+            let cr = unsafe {
+                CM_Get_Device_ID_ListW(
+                    filter.as_ptr(),
+                    buffer.as_mut_ptr(),
+                    len,
+                    CM_GETIDLIST_FILTER_ENUMERATOR,
+                )
+            };
+            match cr {
+                CR_SUCCESS => return Ok(split_multi_sz(&buffer)),
+                CR_BUFFER_SMALL => continue,
+                _ => return Err(format!("CM_Get_Device_ID_List failed (CR {cr})")),
+            }
+        }
+        Err("the device list kept changing".to_owned())
+    }
+
+    /// The node, if the device is present. Locating without `CM_LOCATE_DEVNODE_PHANTOM`
+    /// fails for devices that aren't.
+    fn present_node(instance_id: String) -> Option<Node> {
+        let id = wide(&instance_id);
+        let mut devinst = 0u32;
+        // SAFETY: `id` is NUL-terminated and `devinst` is written by the call.
+        let cr = unsafe { CM_Locate_DevNodeW(&mut devinst, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+        if cr != CR_SUCCESS {
+            return None;
+        }
+        Some(Node {
+            // DEVPKEY_NAME is the name Device Manager shows; the friendly name is the
+            // fallback in case a node doesn't report it.
+            name: [DEVPKEY_NAME, DEVPKEY_Device_FriendlyName]
+                .iter()
+                .find_map(|key| {
+                    devnode_property(devinst, key, DEVPROP_TYPE_STRING)
+                        .and_then(|bytes| text(&bytes))
+                }),
+            battery: devnode_property(devinst, &DEVPKEY_BLUETOOTH_BATTERY, DEVPROP_TYPE_BYTE)
+                .and_then(|bytes| bytes.first().copied()),
+            instance_id,
+        })
+    }
+
+    /// A device node's property, if it is set and has the expected type.
+    fn devnode_property(devinst: u32, key: &DEVPROPKEY, expected: DEVPROPTYPE) -> Option<Vec<u8>> {
+        let mut kind: DEVPROPTYPE = 0;
+        let mut size = 0u32;
+        // Ask for the size first. A property that isn't set gives CR_NO_SUCH_VALUE.
+        // SAFETY: a null buffer with size 0 is the documented way to ask for the size.
+        let cr = unsafe {
+            CM_Get_DevNode_PropertyW(devinst, key, &mut kind, std::ptr::null_mut(), &mut size, 0)
+        };
+        if cr != CR_BUFFER_SMALL || size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; size as usize];
+        // SAFETY: `buffer` holds `size` bytes, the size the call was given.
+        let cr = unsafe {
+            CM_Get_DevNode_PropertyW(devinst, key, &mut kind, buffer.as_mut_ptr(), &mut size, 0)
+        };
+        if cr != CR_SUCCESS || kind != expected {
+            return None;
+        }
+        buffer.truncate(size as usize);
+        Some(buffer)
     }
 
     /// Paired Bluetooth (classic and LE) association endpoints. Paired only: asking
     /// for unpaired ones is what makes Windows scan.
     fn read_endpoints() -> Result<Vec<Endpoint>, String> {
+        let mut endpoints = endpoints_of(&PROTOCOL_BLUETOOTH)?;
+        endpoints.extend(endpoints_of(&PROTOCOL_BLUETOOTH_LE)?);
+        Ok(endpoints)
+    }
+
+    /// The paired endpoints of one protocol. A query per protocol, rather than one
+    /// query with an OR group, keeps the filter to plain ANDed comparisons.
+    fn endpoints_of(protocol: &GUID) -> Result<Vec<Endpoint>, String> {
         let paired: DEVPROP_BOOLEAN = DEVPROP_TRUE;
         let filter = [
             equals(AEP_IS_PAIRED, DEVPROP_TYPE_BOOLEAN, &paired),
-            logical(DEVPROP_OPERATOR_OR_OPEN),
-            equals(AEP_PROTOCOL_ID, DEVPROP_TYPE_GUID, &PROTOCOL_BLUETOOTH),
-            equals(AEP_PROTOCOL_ID, DEVPROP_TYPE_GUID, &PROTOCOL_BLUETOOTH_LE),
-            logical(DEVPROP_OPERATOR_OR_CLOSE),
+            equals(AEP_PROTOCOL_ID, DEVPROP_TYPE_GUID, protocol),
         ];
         let objects = Objects::query(
             DevObjectTypeAEP,
@@ -877,17 +1015,6 @@ mod ffi {
         )
     }
 
-    /// A filter clause: a string property equals `value` (NUL-terminated UTF-16).
-    fn string_equals_ignore_case(key: DEVPROPKEY, value: &[u16]) -> DEVPROP_FILTER_EXPRESSION {
-        clause(
-            DEVPROP_OPERATOR_EQUALS_IGNORE_CASE,
-            key,
-            DEVPROP_TYPE_STRING,
-            value.as_ptr() as *mut c_void,
-            size_of_val(value),
-        )
-    }
-
     fn clause(
         operator: DEVPROP_OPERATOR,
         key: DEVPROPKEY,
@@ -903,14 +1030,6 @@ mod ffi {
                 BufferSize: size as u32,
                 Buffer: buffer,
             },
-        }
-    }
-
-    /// `OR_OPEN` / `OR_CLOSE`: grouping, no property.
-    fn logical(operator: DEVPROP_OPERATOR) -> DEVPROP_FILTER_EXPRESSION {
-        DEVPROP_FILTER_EXPRESSION {
-            Operator: operator,
-            Property: DEVPROPERTY::default(),
         }
     }
 
@@ -957,10 +1076,6 @@ mod ffi {
         })
     }
 
-    fn byte_prop(object: &DEV_OBJECT, key: &DEVPROPKEY) -> Option<u8> {
-        prop_bytes(object, key, DEVPROP_TYPE_BYTE).map(|b| b[0])
-    }
-
     fn u16_prop(object: &DEV_OBJECT, key: &DEVPROPKEY) -> Option<u16> {
         match prop_bytes(object, key, DEVPROP_TYPE_UINT16)? {
             [low, high, ..] => Some(u16::from_le_bytes([*low, *high])),
@@ -974,7 +1089,11 @@ mod ffi {
     }
 
     fn string_prop(object: &DEV_OBJECT, key: &DEVPROPKEY) -> Option<String> {
-        let bytes = prop_bytes(object, key, DEVPROP_TYPE_STRING)?;
+        text(prop_bytes(object, key, DEVPROP_TYPE_STRING)?)
+    }
+
+    /// A `DEVPROP_TYPE_STRING` value (UTF-16LE, NUL-terminated); `None` if blank.
+    fn text(bytes: &[u8]) -> Option<String> {
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
             .0
@@ -1083,6 +1202,29 @@ mod tests {
             Some("AA:BB:CC:DD:EE:01")
         );
         assert_eq!(endpoint_address(None, "something-else"), None);
+    }
+
+    fn utf16(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn multi_string_lists_split_at_nuls() {
+        let list = utf16("BTHENUM\\A\0BTHLE\\DEV_AABBCCDDEEFF\\B\0\0");
+        assert_eq!(
+            split_multi_sz(&list),
+            ["BTHENUM\\A", "BTHLE\\DEV_AABBCCDDEEFF\\B"]
+        );
+        // Anything after the terminating empty string is ignored.
+        assert_eq!(split_multi_sz(&utf16("A\0\0junk\0\0")), ["A"]);
+    }
+
+    #[test]
+    fn empty_multi_string_lists_have_no_entries() {
+        assert!(split_multi_sz(&[0]).is_empty());
+        assert!(split_multi_sz(&[]).is_empty());
+        // A list missing its final terminator still yields its strings.
+        assert_eq!(split_multi_sz(&utf16("A\0B")), ["A", "B"]);
     }
 
     #[test]
