@@ -2,8 +2,11 @@
 //!
 //! [`TrayModel::from_state`] turns the app state into what the tray should show
 //! (pure, unit-tested). [`refresh`] applies only the parts that changed: the icon
-//! is redrawn only when its bucketed level or color changes, and the menu is
-//! rebuilt only when its text changes.
+//! is redrawn only when its bucketed level or color changes.
+//!
+//! The menu is built once and then edited in place (item text, checkbox, inserting
+//! or removing device lines). Replacing it would close it while the user has it
+//! open: on macOS, dropping the old menu cancels its tracking.
 //!
 //! All tray calls run on the main thread (see [`refresh`]), so they never wait on
 //! it from a background thread while holding a lock.
@@ -25,8 +28,6 @@ pub const TRAY_ID: &str = "main";
 const MENU_REFRESH: &str = "refresh";
 const MENU_PAUSE: &str = "pause";
 const MENU_QUIT: &str = "quit";
-/// Prefix of the (disabled) per-device menu entries.
-const MENU_DEVICE_PREFIX: &str = "device:";
 
 /// How long *Pause alerts* lasts, in monitor seconds.
 pub const PAUSE_SECS: f64 = 3600.0;
@@ -147,6 +148,45 @@ fn truncate_lines(lines: &[String], max: usize) -> String {
 struct TrayCache {
     shown: Option<TrayModel>,
     icons: IconCache,
+    menu: Option<MenuHandles>,
+}
+
+/// The live menu and the items [`refresh`] edits.
+struct MenuHandles {
+    menu: Menu<Wry>,
+    /// The disabled device or status lines at the top, in order, with the text each
+    /// one currently shows. Updated only after an edit succeeded, so it always
+    /// matches the real menu.
+    lines: Vec<(MenuItem<Wry>, String)>,
+    pause: CheckMenuItem<Wry>,
+}
+
+/// One in-place edit of the menu's lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LineOp {
+    SetText(usize, String),
+    Insert(usize, String),
+    Remove(usize),
+}
+
+/// The edits that turn the `old` lines into the `new` ones: rename the lines both
+/// have, then append or drop the rest (removing from the end so indices stay valid).
+fn line_ops(old: &[String], new: &[String]) -> Vec<LineOp> {
+    let mut ops: Vec<LineOp> = old
+        .iter()
+        .zip(new)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, (_, b))| LineOp::SetText(i, b.clone()))
+        .collect();
+    ops.extend(
+        new.iter()
+            .enumerate()
+            .skip(old.len())
+            .map(|(i, line)| LineOp::Insert(i, line.clone())),
+    );
+    ops.extend((new.len()..old.len()).rev().map(LineOp::Remove));
+    ops
 }
 
 fn icon_image(cache: &mut TrayCache, key: IconKey) -> Image<'static> {
@@ -156,17 +196,19 @@ fn icon_image(cache: &mut TrayCache, key: IconKey) -> Image<'static> {
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let model = TrayModel::starting();
     let mut cache = TrayCache::default();
+    let handles = build_menu(app, &model.menu)?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         // Coloured, not a template image (the default), so macOS keeps the colours.
         .icon(icon_image(&mut cache, model.icon))
         .tooltip(&model.tooltip)
-        .menu(&build_menu(app, &model.menu)?)
+        .menu(&handles.menu)
         .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
         .build(app)?;
 
     cache.shown = Some(model);
+    cache.menu = Some(handles);
     app.manage(Mutex::new(cache));
     Ok(())
 }
@@ -196,13 +238,38 @@ fn apply(app: &AppHandle) {
     if shown.as_ref().map(|s| &s.tooltip) != Some(&model.tooltip) {
         report(tray.set_tooltip(Some(&model.tooltip)), "tooltip");
     }
-    if shown.as_ref().map(|s| &s.menu) != Some(&model.menu) {
-        report(
-            build_menu(app, &model.menu).and_then(|menu| tray.set_menu(Some(menu))),
-            "menu",
-        );
+    // Compares against what the menu really shows, so it issues no calls when nothing
+    // changed and repairs itself after a failed edit.
+    if let Some(handles) = cache.menu.as_mut() {
+        report(update_menu(app, handles, &model.menu), "menu");
     }
     cache.shown = Some(model);
+}
+
+fn update_menu(app: &AppHandle, handles: &mut MenuHandles, new: &MenuModel) -> tauri::Result<()> {
+    let current: Vec<String> = handles.lines.iter().map(|(_, text)| text.clone()).collect();
+    for op in line_ops(&current, &new.lines) {
+        match op {
+            LineOp::SetText(i, text) => {
+                handles.lines[i].0.set_text(&text)?;
+                handles.lines[i].1 = text;
+            }
+            LineOp::Insert(i, text) => {
+                let item = MenuItem::new(app, &text, false, None::<&str>)?;
+                handles.menu.insert(&item, i)?;
+                handles.lines.insert(i, (item, text));
+            }
+            LineOp::Remove(i) => {
+                handles.menu.remove(&handles.lines[i].0)?;
+                handles.lines.remove(i);
+            }
+        }
+    }
+    // A click toggles the checkbox by itself; make sure it matches the real state.
+    if handles.pause.is_checked()? != new.paused {
+        handles.pause.set_checked(new.paused)?;
+    }
+    Ok(())
 }
 
 fn report(result: tauri::Result<()>, what: &str) {
@@ -211,17 +278,24 @@ fn report(result: tauri::Result<()>, what: &str) {
     }
 }
 
-fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Menu<Wry>> {
+fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> {
+    let lines = model
+        .lines
+        .iter()
+        .map(|line| Ok((MenuItem::new(app, line, false, None::<&str>)?, line.clone())))
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let pause = CheckMenuItem::with_id(
+        app,
+        MENU_PAUSE,
+        "Pause alerts for 1 h",
+        true,
+        model.paused,
+        None::<&str>,
+    )?;
+
     let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
-    for (i, line) in model.lines.iter().enumerate() {
-        let id = format!("{MENU_DEVICE_PREFIX}{i}");
-        items.push(Box::new(MenuItem::with_id(
-            app,
-            id,
-            line,
-            false,
-            None::<&str>,
-        )?));
+    for (item, _) in &lines {
+        items.push(Box::new(item.clone()));
     }
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
     items.push(Box::new(MenuItem::with_id(
@@ -231,14 +305,7 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Menu<Wry>> {
         true,
         None::<&str>,
     )?));
-    items.push(Box::new(CheckMenuItem::with_id(
-        app,
-        MENU_PAUSE,
-        "Pause alerts for 1 h",
-        true,
-        model.paused,
-        None::<&str>,
-    )?));
+    items.push(Box::new(pause.clone()));
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
     items.push(Box::new(MenuItem::with_id(
         app,
@@ -249,7 +316,11 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Menu<Wry>> {
     )?));
 
     let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|item| item.as_ref()).collect();
-    Menu::with_items(app, &refs)
+    Ok(MenuHandles {
+        menu: Menu::with_items(app, &refs)?,
+        lines,
+        pause,
+    })
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
@@ -373,6 +444,77 @@ mod tests {
         let a = TrayModel::build(&[view("Mouse", Some(50))], None, true, false, TH);
         let b = TrayModel::build(&[view("Mouse", Some(50))], None, true, false, TH);
         assert_eq!(a, b);
+    }
+
+    fn lines(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn level_changes_only_rename_lines() {
+        let old = lines(&["Mouse — 10 %", "Keyboard — 72 %"]);
+        let new = lines(&["Mouse — 9 %", "Keyboard — 72 %"]);
+        assert_eq!(
+            line_ops(&old, &new),
+            [LineOp::SetText(0, "Mouse — 9 %".into())]
+        );
+    }
+
+    #[test]
+    fn identical_lines_need_no_edits() {
+        let same = lines(&["Mouse — 10 %"]);
+        assert!(line_ops(&same, &same).is_empty());
+    }
+
+    #[test]
+    fn new_devices_are_inserted_after_existing_lines() {
+        let old = lines(&["Checking devices…"]);
+        let new = lines(&["Mouse — 18 %", "Keyboard — 72 %", "Earbuds — 22 %"]);
+        assert_eq!(
+            line_ops(&old, &new),
+            [
+                LineOp::SetText(0, "Mouse — 18 %".into()),
+                LineOp::Insert(1, "Keyboard — 72 %".into()),
+                LineOp::Insert(2, "Earbuds — 22 %".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn gone_devices_are_removed_from_the_end() {
+        let old = lines(&["A — 1 %", "B — 2 %", "C — 3 %"]);
+        let new = lines(&["Bluetooth service not available"]);
+        assert_eq!(
+            line_ops(&old, &new),
+            [
+                LineOp::SetText(0, "Bluetooth service not available".into()),
+                LineOp::Remove(2),
+                LineOp::Remove(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn applying_line_ops_yields_the_new_lines() {
+        let cases = [
+            (lines(&["a", "b", "c"]), lines(&["x"])),
+            (lines(&["a"]), lines(&["a", "b", "c"])),
+            (lines(&["a", "b"]), lines(&["b", "a"])),
+            (lines(&[]), lines(&["a"])),
+        ];
+        for (old, new) in cases {
+            let mut current = old.clone();
+            for op in line_ops(&old, &new) {
+                match op {
+                    LineOp::SetText(i, t) => current[i] = t,
+                    LineOp::Insert(i, t) => current.insert(i, t),
+                    LineOp::Remove(i) => {
+                        current.remove(i);
+                    }
+                }
+            }
+            assert_eq!(current, new);
+        }
     }
 
     #[test]

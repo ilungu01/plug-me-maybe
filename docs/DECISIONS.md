@@ -86,3 +86,15 @@ This log records where the implementation differs from PLAN.md or fills in a det
   --demo"), until phases 6–8 add the real backends.
 - **New crates:** `anyhow` and `tokio` (`sync`, `time`, `macros`). Both were already in the
   dependency tree through Tauri.
+
+## Fix: the tray menu closed on every level change
+
+- **Symptom:** with the tray menu open, any level change (e.g. 10 % → 9 %) closed it.
+- **Cause:** each update built a new menu and swapped it in with `set_menu`. On macOS, `muda`
+  calls `cancelTrackingWithoutAnimation()` when the old menu is dropped, which closes the menu
+  the user has open. Windows has the same problem with a replaced popup menu.
+- **Fix:** the menu is built once. Updates edit it in place: device lines change their text,
+  lines are inserted or removed when devices appear or disappear, and the *Pause* checkbox is set.
+  The edits are computed against the text each item actually shows (`line_ops`, unit-tested), so
+  no-op updates make no calls and a failed edit corrects itself on the next refresh. Icon and
+  tooltip updates were already safe; `set_icon` only swaps the button image.
