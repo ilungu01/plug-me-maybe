@@ -1,0 +1,708 @@
+//! Pure alert logic and the time-left estimator (PLAN §1).
+//!
+//! No I/O and no Tauri: the service feeds it device lists, and it answers with the
+//! alerts to raise. Time comes from an injectable [`Clock`] so tests are deterministic
+//! and demo mode can run time 60× faster.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::model::{Alert, Device, Level, Thresholds};
+
+/// Re-arm margin in percent: an alert level is cleared only once the battery is this
+/// far above the threshold, so a level wobbling around a threshold doesn't re-alert.
+pub const HYSTERESIS: u8 = 5;
+/// Samples kept per device for the estimator.
+pub const HISTORY_CAP: usize = 240;
+/// A rise of more than this many percent means the device is charging: history resets.
+const CHARGE_JUMP: f64 = 2.0;
+/// Only samples this recent feed the estimate.
+const ESTIMATE_WINDOW_SECS: f64 = 3600.0;
+const ESTIMATE_MIN_SAMPLES: usize = 3;
+const ESTIMATE_MIN_SPAN_SECS: f64 = 120.0;
+/// Slopes (percent per second) above this count as "not draining": no estimate.
+const FLAT_SLOPE: f64 = -1e-6;
+/// State of a device that hasn't been reported for this long is dropped.
+const FORGET_AFTER_SECS: f64 = 24.0 * 3600.0;
+
+/// Source of "now", in seconds. Only differences matter.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> f64;
+}
+
+impl<F> Clock for F
+where
+    F: Fn() -> f64 + Send + Sync,
+{
+    fn now(&self) -> f64 {
+        self()
+    }
+}
+
+/// Wall-clock time. Wall time (not a monotonic `Instant`) keeps snoozes correct across
+/// system sleep, where macOS stops the monotonic clock.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> f64 {
+        unix_now()
+    }
+}
+
+/// Wall-clock time sped up by `factor` from the moment it was created (demo mode).
+pub struct ScaledClock {
+    start: f64,
+    factor: f64,
+}
+
+impl ScaledClock {
+    pub fn new(factor: f64) -> Self {
+        Self {
+            start: unix_now(),
+            factor,
+        }
+    }
+}
+
+impl Clock for ScaledClock {
+    fn now(&self) -> f64 {
+        self.start + (unix_now() - self.start) * self.factor
+    }
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// What one [`Monitor::update`] decided.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Update {
+    /// New alerts to raise, in the order the devices were given.
+    pub alerts: Vec<Alert>,
+    /// Ids of devices whose critical alert is over because the battery recovered
+    /// (re-armed past the hysteresis margin). Their alert cards should close.
+    pub resolved: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct DeviceState {
+    /// Highest level already alerted.
+    alerted: Level,
+    snoozed_until: Option<f64>,
+    /// `(time, level)` samples, oldest first.
+    history: VecDeque<(f64, f64)>,
+    last_seen: f64,
+}
+
+impl DeviceState {
+    fn record(&mut self, now: f64, level: f64) {
+        if self
+            .history
+            .back()
+            .is_some_and(|&(_, last)| level - last > CHARGE_JUMP)
+        {
+            self.history.clear();
+        }
+        if self.history.len() == HISTORY_CAP {
+            self.history.pop_front();
+        }
+        self.history.push_back((now, level));
+    }
+
+    fn rearm(&mut self, battery: u8, th: Thresholds) {
+        if self.alerted == Level::Critical && battery > th.critical.saturating_add(HYSTERESIS) {
+            self.alerted = Level::Low;
+        }
+        if self.alerted == Level::Low && battery > th.low.saturating_add(HYSTERESIS) {
+            self.alerted = Level::Ok;
+        }
+    }
+}
+
+/// Per-device alert state plus the global pause.
+pub struct Monitor {
+    clock: Box<dyn Clock>,
+    devices: HashMap<String, DeviceState>,
+    paused_until: Option<f64>,
+}
+
+impl Monitor {
+    pub fn new(clock: impl Clock + 'static) -> Self {
+        Self {
+            clock: Box::new(clock),
+            devices: HashMap::new(),
+            paused_until: None,
+        }
+    }
+
+    /// The monitor's current time (scaled in demo mode).
+    pub fn now(&self) -> f64 {
+        self.clock.now()
+    }
+
+    /// Feed the latest device list and get the alerts to raise.
+    pub fn update(&mut self, devices: &[Device], th: Thresholds) -> Update {
+        let now = self.clock.now();
+        if self.paused_until.is_some_and(|until| now >= until) {
+            self.paused_until = None;
+        }
+        let paused = self.paused_until.is_some();
+        let mut out = Update::default();
+
+        for device in devices {
+            let Some(battery) = device.effective_battery() else {
+                continue;
+            };
+            let state = self.devices.entry(device.id.clone()).or_default();
+            state.last_seen = now;
+            state.record(now, f64::from(battery));
+
+            let before = state.alerted;
+            state.rearm(battery, th);
+            if before == Level::Critical && state.alerted != Level::Critical {
+                out.resolved.push(device.id.clone());
+            }
+
+            match state.snoozed_until {
+                Some(until) if now < until => continue,
+                Some(_) => state.snoozed_until = None,
+                None => {}
+            }
+            if paused {
+                continue;
+            }
+
+            let level = th.level(battery);
+            if level > state.alerted {
+                state.alerted = level;
+                out.alerts.push(Alert {
+                    device_id: device.id.clone(),
+                    device_name: device.name.clone(),
+                    level,
+                    battery,
+                    minutes_left: estimate_minutes(&state.history, now),
+                });
+            }
+        }
+
+        self.devices
+            .retain(|_, state| now - state.last_seen < FORGET_AFTER_SECS);
+        out
+    }
+
+    /// No alerts for this device for `secs`; afterwards it alerts again at whatever
+    /// level it is then at.
+    pub fn snooze(&mut self, device_id: &str, secs: f64) {
+        let now = self.clock.now();
+        let state = self.devices.entry(device_id.to_owned()).or_default();
+        state.snoozed_until = Some(now + secs);
+        state.alerted = Level::Ok;
+        state.last_seen = now;
+    }
+
+    /// A global snooze: no alerts for any device for `secs`, then every device alerts
+    /// again at its current level.
+    pub fn pause_all(&mut self, secs: f64) {
+        self.paused_until = Some(self.clock.now() + secs);
+        for state in self.devices.values_mut() {
+            state.alerted = Level::Ok;
+        }
+    }
+
+    /// End a [`pause_all`](Self::pause_all) early.
+    pub fn resume_all(&mut self) {
+        self.paused_until = None;
+    }
+
+    /// Monitor time when the global pause ends, if alerts are paused.
+    pub fn paused_until(&self) -> Option<f64> {
+        self.paused_until.filter(|&until| self.clock.now() < until)
+    }
+
+    /// Estimated minutes until the device switches off.
+    pub fn minutes_left(&self, device_id: &str) -> Option<f64> {
+        let state = self.devices.get(device_id)?;
+        estimate_minutes(&state.history, self.clock.now())
+    }
+}
+
+/// Least-squares fit over the samples of the last hour. Needs at least 3 samples
+/// spanning at least 120 s and a draining slope; `None` otherwise.
+fn estimate_minutes(history: &VecDeque<(f64, f64)>, now: f64) -> Option<f64> {
+    let first_recent = history
+        .iter()
+        .position(|&(t, _)| now - t <= ESTIMATE_WINDOW_SECS)?;
+    let recent = history.range(first_recent..);
+    let n = recent.len();
+    if n < ESTIMATE_MIN_SAMPLES {
+        return None;
+    }
+    let (t0, _) = history[first_recent];
+    let &(t_last, last_level) = history.back()?;
+    if t_last - t0 < ESTIMATE_MIN_SPAN_SECS {
+        return None;
+    }
+
+    // Times are shifted by t0 so large Unix timestamps don't eat f64 precision.
+    let count = n as f64;
+    let (sum_t, sum_l) = recent
+        .clone()
+        .fold((0.0, 0.0), |(st, sl), &(t, l)| (st + (t - t0), sl + l));
+    let (mean_t, mean_l) = (sum_t / count, sum_l / count);
+    let (cov, var) = recent.fold((0.0, 0.0), |(c, v), &(t, l)| {
+        let dt = t - t0 - mean_t;
+        (c + dt * (l - mean_l), v + dt * dt)
+    });
+    let slope = cov / var; // percent per second
+
+    // NaN (all samples at one instant) fails the comparison too.
+    if slope.is_nan() || slope >= FLAT_SLOPE {
+        return None;
+    }
+    Some((last_level / -slope / 60.0).max(0.0))
+}
+
+/// "less than a minute", "about N min" or "about X.Y h".
+pub fn format_time_left(minutes: f64) -> String {
+    if minutes < 1.0 {
+        "less than a minute".to_owned()
+    } else if minutes < 90.0 {
+        format!("about {} min", minutes.round() as u32)
+    } else {
+        format!("about {:.1} h", minutes / 60.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    const TH: Thresholds = Thresholds {
+        low: 20,
+        critical: 10,
+    };
+    const T0: f64 = 1_800_000_000.0; // a realistic Unix timestamp
+
+    /// A monitor with a hand-driven clock.
+    struct Harness {
+        time: Arc<Mutex<f64>>,
+        monitor: Monitor,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let time = Arc::new(Mutex::new(T0));
+            let clock_time = Arc::clone(&time);
+            let monitor = Monitor::new(move || *clock_time.lock().unwrap());
+            Self { time, monitor }
+        }
+
+        fn advance(&self, secs: f64) {
+            *self.time.lock().unwrap() += secs;
+        }
+
+        /// Report one device at `battery` and return the alerted levels.
+        fn feed(&mut self, battery: u8) -> Vec<Level> {
+            self.feed_device(&mouse(battery))
+                .alerts
+                .iter()
+                .map(|a| a.level)
+                .collect()
+        }
+
+        fn feed_device(&mut self, device: &Device) -> Update {
+            self.monitor.update(std::slice::from_ref(device), TH)
+        }
+    }
+
+    fn mouse(battery: u8) -> Device {
+        Device::new("AA:BB:CC:DD:EE:01", "MX Master", Some(battery), "test")
+    }
+
+    fn history(samples: &[(f64, f64)]) -> VecDeque<(f64, f64)> {
+        samples.iter().map(|&(t, l)| (T0 + t, l)).collect()
+    }
+
+    // ---- escalation and repeats ----
+
+    #[test]
+    fn ok_level_raises_nothing() {
+        let mut h = Harness::new();
+        assert!(h.feed(80).is_empty());
+        assert!(h.feed(21).is_empty());
+    }
+
+    #[test]
+    fn escalates_low_then_critical_once_each() {
+        let mut h = Harness::new();
+        assert!(h.feed(50).is_empty());
+        assert_eq!(h.feed(20), [Level::Low]);
+        assert!(h.feed(18).is_empty());
+        assert!(h.feed(15).is_empty());
+        assert_eq!(h.feed(10), [Level::Critical]);
+        assert!(h.feed(8).is_empty());
+        assert!(h.feed(2).is_empty());
+    }
+
+    #[test]
+    fn first_seen_at_critical_alerts_only_critical() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(7), [Level::Critical]);
+        assert!(h.feed(7).is_empty());
+    }
+
+    #[test]
+    fn alert_carries_device_details() {
+        let mut h = Harness::new();
+        let update = h.feed_device(&mouse(18));
+        assert_eq!(
+            update.alerts,
+            [Alert {
+                device_id: "AA:BB:CC:DD:EE:01".into(),
+                device_name: "MX Master".into(),
+                level: Level::Low,
+                battery: 18,
+                minutes_left: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn devices_are_tracked_independently() {
+        let mut h = Harness::new();
+        let kb = Device::new("kb", "Keyboard", Some(15), "test");
+        let update = h.monitor.update(&[mouse(9), kb.clone()], TH);
+        let got: Vec<_> = update
+            .alerts
+            .iter()
+            .map(|a| (a.device_id.as_str(), a.level))
+            .collect();
+        assert_eq!(
+            got,
+            [("AA:BB:CC:DD:EE:01", Level::Critical), ("kb", Level::Low)]
+        );
+        assert!(h.monitor.update(&[mouse(9), kb], TH).alerts.is_empty());
+    }
+
+    #[test]
+    fn unknown_battery_gets_no_alerts() {
+        let mut h = Harness::new();
+        let speaker = Device::new("sp", "Speaker", None, "test");
+        assert!(h.feed_device(&speaker).alerts.is_empty());
+        let only_case = Device::new("ep", "Earbuds", None, "test").with_component("Case", 2);
+        assert!(h.feed_device(&only_case).alerts.is_empty());
+    }
+
+    #[test]
+    fn earbuds_alert_on_weakest_bud_not_the_case() {
+        let mut h = Harness::new();
+        let buds = Device::new("ep", "Earbuds", None, "test")
+            .with_component("Left", 26)
+            .with_component("Right", 19)
+            .with_component("Case", 4);
+        let update = h.feed_device(&buds);
+        assert_eq!(update.alerts.len(), 1);
+        assert_eq!(update.alerts[0].level, Level::Low);
+        assert_eq!(update.alerts[0].battery, 19);
+    }
+
+    // ---- hysteresis re-arm ----
+
+    #[test]
+    fn low_rearms_only_above_low_plus_margin() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(18), [Level::Low]);
+        assert!(h.feed(25).is_empty()); // 25 = low + 5: not re-armed
+        assert!(h.feed(19).is_empty());
+        assert!(h.feed(26).is_empty()); // > low + 5: re-armed to Ok
+        assert_eq!(h.feed(20), [Level::Low]);
+    }
+
+    #[test]
+    fn critical_rearms_to_low_above_critical_plus_margin() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(8), [Level::Critical]);
+
+        let update = h.feed_device(&mouse(15)); // = critical + 5: still critical
+        assert!(update.alerts.is_empty() && update.resolved.is_empty());
+
+        let update = h.feed_device(&mouse(16)); // re-armed to Low, card resolves
+        assert!(update.alerts.is_empty());
+        assert_eq!(update.resolved, ["AA:BB:CC:DD:EE:01"]);
+
+        assert!(h.feed(18).is_empty()); // Low already alerted
+        assert_eq!(h.feed(10), [Level::Critical]);
+    }
+
+    #[test]
+    fn charging_from_critical_to_full_rearms_both_levels() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(5), [Level::Critical]);
+        let update = h.feed_device(&mouse(90));
+        assert_eq!(update.resolved, ["AA:BB:CC:DD:EE:01"]);
+        assert_eq!(h.feed(20), [Level::Low]);
+        assert_eq!(h.feed(10), [Level::Critical]);
+    }
+
+    #[test]
+    fn rearm_does_not_overflow_with_high_thresholds() {
+        let mut h = Harness::new();
+        let th = Thresholds {
+            low: 253,
+            critical: 252,
+        };
+        assert_eq!(h.monitor.update(&[mouse(100)], th).alerts.len(), 1);
+        assert!(h.monitor.update(&[mouse(100)], th).alerts.is_empty());
+    }
+
+    // ---- snooze and pause ----
+
+    #[test]
+    fn snooze_silences_then_realerts_at_current_level() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(8), [Level::Critical]);
+        h.monitor.snooze("AA:BB:CC:DD:EE:01", 1800.0);
+
+        h.advance(60.0);
+        assert!(h.feed(7).is_empty());
+        h.advance(1700.0);
+        assert!(h.feed(6).is_empty());
+
+        h.advance(41.0); // 1801 s after snoozing
+        assert_eq!(h.feed(5), [Level::Critical]);
+        assert!(h.feed(5).is_empty());
+    }
+
+    #[test]
+    fn snooze_ending_at_low_level_alerts_low() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(9), [Level::Critical]);
+        h.monitor.snooze("AA:BB:CC:DD:EE:01", 1800.0);
+        h.advance(900.0);
+        assert!(h.feed(17).is_empty()); // charged a bit while snoozed
+        h.advance(901.0);
+        assert_eq!(h.feed(17), [Level::Low]);
+    }
+
+    #[test]
+    fn snooze_of_one_device_leaves_others_alone() {
+        let mut h = Harness::new();
+        h.monitor.snooze("AA:BB:CC:DD:EE:01", 1800.0);
+        let kb = Device::new("kb", "Keyboard", Some(9), "test");
+        let update = h.monitor.update(&[mouse(9), kb], TH);
+        assert_eq!(update.alerts.len(), 1);
+        assert_eq!(update.alerts[0].device_id, "kb");
+    }
+
+    #[test]
+    fn pause_all_silences_every_device_until_it_ends() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(18), [Level::Low]);
+        h.monitor.pause_all(3600.0);
+        assert!(h.monitor.paused_until().is_some());
+
+        let kb = Device::new("kb", "Keyboard", Some(5), "test");
+        h.advance(60.0);
+        assert!(
+            h.monitor
+                .update(&[mouse(15), kb.clone()], TH)
+                .alerts
+                .is_empty()
+        );
+
+        h.advance(3541.0);
+        assert!(h.monitor.paused_until().is_none());
+        let levels: Vec<_> = h
+            .monitor
+            .update(&[mouse(15), kb], TH)
+            .alerts
+            .iter()
+            .map(|a| a.level)
+            .collect();
+        assert_eq!(levels, [Level::Low, Level::Critical]);
+    }
+
+    #[test]
+    fn resume_all_ends_the_pause_early() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(18), [Level::Low]);
+        h.monitor.pause_all(3600.0);
+        assert!(h.feed(18).is_empty());
+        h.monitor.resume_all();
+        assert!(h.monitor.paused_until().is_none());
+        assert_eq!(h.feed(18), [Level::Low]);
+    }
+
+    // ---- bookkeeping ----
+
+    #[test]
+    fn forgets_devices_not_seen_for_a_day() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(18), [Level::Low]);
+        h.advance(FORGET_AFTER_SECS + 1.0);
+        h.monitor.update(&[], TH);
+        assert_eq!(h.feed(18), [Level::Low]); // fresh state
+    }
+
+    #[test]
+    fn remembers_devices_that_briefly_disconnect() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(18), [Level::Low]);
+        h.advance(600.0);
+        h.monitor.update(&[], TH);
+        assert!(h.feed(18).is_empty());
+    }
+
+    #[test]
+    fn history_is_capped() {
+        let mut h = Harness::new();
+        for _ in 0..(HISTORY_CAP + 50) {
+            h.feed(50);
+            h.advance(1.0);
+        }
+        assert_eq!(
+            h.monitor.devices["AA:BB:CC:DD:EE:01"].history.len(),
+            HISTORY_CAP
+        );
+    }
+
+    // ---- estimator ----
+
+    #[test]
+    fn estimates_a_steady_drain() {
+        // 1 % per minute, last level 48 % -> 48 minutes.
+        let h = history(&[(0.0, 50.0), (60.0, 49.0), (120.0, 48.0)]);
+        let minutes = estimate_minutes(&h, T0 + 120.0).unwrap();
+        assert!((minutes - 48.0).abs() < 1e-6, "{minutes}");
+    }
+
+    #[test]
+    fn estimate_fits_noisy_samples() {
+        // Integer readings with a stall: the fitted slope is 2160/252000 %/s,
+        // so 30 % lasts 30 / (2160/252000) / 60 = 58.33 min.
+        let h = history(&[
+            (0.0, 35.0),
+            (120.0, 34.0),
+            (240.0, 34.0),
+            (360.0, 32.0),
+            (480.0, 31.0),
+            (600.0, 30.0),
+        ]);
+        let minutes = estimate_minutes(&h, T0 + 600.0).unwrap();
+        assert!((minutes - 58.333).abs() < 0.01, "{minutes}");
+    }
+
+    #[test]
+    fn no_estimate_with_too_few_samples() {
+        let h = history(&[(0.0, 50.0), (300.0, 45.0)]);
+        assert_eq!(estimate_minutes(&h, T0 + 300.0), None);
+    }
+
+    #[test]
+    fn no_estimate_when_span_is_too_short() {
+        let h = history(&[(0.0, 50.0), (30.0, 49.0), (60.0, 48.0), (119.0, 47.0)]);
+        assert_eq!(estimate_minutes(&h, T0 + 119.0), None);
+    }
+
+    #[test]
+    fn no_estimate_when_flat() {
+        let h = history(&[(0.0, 50.0), (60.0, 50.0), (120.0, 50.0), (180.0, 50.0)]);
+        assert_eq!(estimate_minutes(&h, T0 + 180.0), None);
+    }
+
+    #[test]
+    fn no_estimate_when_rising() {
+        let h = history(&[(0.0, 50.0), (60.0, 51.0), (120.0, 52.0)]);
+        assert_eq!(estimate_minutes(&h, T0 + 120.0), None);
+    }
+
+    #[test]
+    fn estimate_ignores_samples_older_than_an_hour() {
+        // A steep old drain, then an hour-plus of flat readings: no estimate.
+        let mut samples = vec![(0.0, 90.0), (60.0, 80.0), (120.0, 70.0)];
+        samples.extend((0..5).map(|i| (3700.0 + 60.0 * f64::from(i), 70.0)));
+        let h = history(&samples);
+        assert_eq!(estimate_minutes(&h, T0 + 3940.0), None);
+    }
+
+    #[test]
+    fn estimate_is_clamped_at_zero() {
+        let h = history(&[(0.0, 2.0), (60.0, 1.0), (120.0, 0.0)]);
+        assert_eq!(estimate_minutes(&h, T0 + 120.0), Some(0.0));
+    }
+
+    #[test]
+    fn charging_jump_clears_history() {
+        let mut h = Harness::new();
+        for (i, level) in [50, 49, 48, 47].into_iter().enumerate() {
+            if i > 0 {
+                h.advance(60.0);
+            }
+            h.feed(level);
+        }
+        assert!(h.monitor.minutes_left("AA:BB:CC:DD:EE:01").is_some());
+
+        h.advance(60.0);
+        h.feed(53); // +6 %: charging
+        assert_eq!(h.monitor.devices["AA:BB:CC:DD:EE:01"].history.len(), 1);
+        assert_eq!(h.monitor.minutes_left("AA:BB:CC:DD:EE:01"), None);
+    }
+
+    #[test]
+    fn small_rise_is_noise_and_keeps_history() {
+        let mut h = Harness::new();
+        h.feed(50);
+        h.advance(60.0);
+        h.feed(52); // +2 %: not more than the charge jump
+        assert_eq!(h.monitor.devices["AA:BB:CC:DD:EE:01"].history.len(), 2);
+    }
+
+    #[test]
+    fn critical_alert_includes_estimate_once_available() {
+        let mut h = Harness::new();
+        for level in [14, 13, 12, 11] {
+            assert!(h.feed(level).iter().all(|&l| l == Level::Low));
+            h.advance(60.0);
+        }
+        let update = h.feed_device(&mouse(10));
+        let minutes = update.alerts[0].minutes_left.unwrap();
+        assert!((minutes - 10.0).abs() < 1e-6, "{minutes}");
+    }
+
+    #[test]
+    fn minutes_left_for_unknown_device_is_none() {
+        let h = Harness::new();
+        assert_eq!(h.monitor.minutes_left("nope"), None);
+    }
+
+    // ---- formatting ----
+
+    #[test]
+    fn formats_time_left() {
+        assert_eq!(format_time_left(0.0), "less than a minute");
+        assert_eq!(format_time_left(0.99), "less than a minute");
+        assert_eq!(format_time_left(1.0), "about 1 min");
+        assert_eq!(format_time_left(12.4), "about 12 min");
+        assert_eq!(format_time_left(25.0), "about 25 min");
+        assert_eq!(format_time_left(89.4), "about 89 min");
+        assert_eq!(format_time_left(90.0), "about 1.5 h");
+        assert_eq!(format_time_left(150.0), "about 2.5 h");
+        assert_eq!(format_time_left(605.0), "about 10.1 h");
+    }
+
+    // ---- clocks ----
+
+    #[test]
+    fn scaled_clock_runs_faster_than_wall_time() {
+        let clock = ScaledClock {
+            start: unix_now() - 10.0,
+            factor: 60.0,
+        };
+        let elapsed = clock.now() - clock.start;
+        assert!((600.0..700.0).contains(&elapsed), "{elapsed}");
+    }
+}

@@ -4,6 +4,9 @@
 //! Windows are created on demand and destroyed on close (PLAN §2), so the process
 //! must keep running with zero windows. See [`on_run_event`].
 
+pub mod model;
+pub mod monitor;
+pub mod settings;
 mod tray;
 
 use tauri::{App, AppHandle, RunEvent};
