@@ -1,3 +1,13 @@
+/// Commands the frontend may call. Tauri generates an `allow-<command>` permission
+/// for each (underscores become dashes), and a window can only call the commands
+/// its capability grants (see `capabilities/`). Keep in sync with
+/// `tauri::generate_handler!` in `src/lib.rs`.
+const COMMANDS: &[&str] = &["get_state", "set_settings", "refresh_now"];
+
 fn main() {
-    tauri_build::build();
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("failed to run the Tauri build script");
 }

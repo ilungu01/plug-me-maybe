@@ -5,12 +5,14 @@
 //! must keep running with zero windows. See [`on_run_event`].
 
 pub mod backends;
+mod commands;
 pub mod model;
 pub mod monitor;
 pub mod service;
 pub mod settings;
 mod tray;
 pub mod tray_icon_render;
+mod windows_ui;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,6 +93,11 @@ pub fn run() {
     }
 
     let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::set_settings,
+            commands::refresh_now,
+        ])
         .setup(move |app| setup(app, &args))
         .build(tauri::generate_context!())
         .expect("error while building the Tauri application");
@@ -131,6 +138,7 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut state = State::new(settings, settings_path, monitor);
     state.interval_override = interval;
+    state.demo = args.demo;
     let (app_state, refresh_rx) = AppState::new(state);
     app.manage(app_state);
 

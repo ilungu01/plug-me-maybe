@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
@@ -17,7 +18,7 @@ use crate::backends::Backend;
 use crate::model::{self, Device, DeviceView};
 use crate::monitor::{Monitor, Update};
 use crate::settings::Settings;
-use crate::tray;
+use crate::{commands, tray};
 
 /// Poll interval in demo mode (one demo drain step).
 pub const DEMO_INTERVAL: Duration = Duration::from_secs(3);
@@ -37,6 +38,22 @@ pub struct State {
     pub has_read: bool,
     /// `--interval` or demo mode; wins over the saved setting.
     pub interval_override: Option<Duration>,
+    /// Running with `--demo`.
+    pub demo: bool,
+}
+
+/// What the main window shows: `get_state`'s answer and the `devices-updated` payload.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub devices: Vec<DeviceView>,
+    pub settings: Settings,
+    pub error: Option<String>,
+    pub has_read: bool,
+    pub paused: bool,
+    pub demo: bool,
+    /// `std::env::consts::OS`: `linux`, `macos` or `windows`.
+    pub platform: &'static str,
 }
 
 impl State {
@@ -49,6 +66,19 @@ impl State {
             error: None,
             has_read: false,
             interval_override: None,
+            demo: false,
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            devices: self.devices.clone(),
+            settings: self.settings.clone(),
+            error: self.error.clone(),
+            has_read: self.has_read,
+            paused: self.monitor.paused_until().is_some(),
+            demo: self.demo,
+            platform: std::env::consts::OS,
         }
     }
 
@@ -159,10 +189,12 @@ async fn tick(app: &AppHandle, backend: &Arc<dyn Backend>) {
             ))
         });
 
-    let (update, _changed) = app.state::<AppState>().lock().apply(read);
+    let (update, changed) = app.state::<AppState>().lock().apply(read);
 
     tray::refresh(app);
-    // Phase 4: emit "devices-updated" when `_changed` and a window exists.
+    if changed {
+        commands::emit_devices_updated(app);
+    }
     // Phase 5: notifications and alert cards for `update.alerts` / `update.resolved`.
     for alert in &update.alerts {
         eprintln!(
@@ -247,6 +279,23 @@ mod tests {
             st.apply(Ok(vec![mouse(level)]));
         }
         assert_eq!(st.devices[0].minutes_left, Some(48.0));
+    }
+
+    #[test]
+    fn snapshot_reflects_the_state() {
+        let (mut st, _) = state();
+        st.demo = true;
+        st.apply(Ok(vec![mouse(18)]));
+        st.monitor.pause_all(60.0);
+        let snap = serde_json::to_value(st.snapshot()).unwrap();
+        assert_eq!(snap["devices"][0]["name"], "Mouse");
+        assert_eq!(snap["devices"][0]["level"], "low");
+        assert_eq!(snap["settings"]["lowThreshold"], 20);
+        assert_eq!(snap["hasRead"], true);
+        assert_eq!(snap["paused"], true);
+        assert_eq!(snap["demo"], true);
+        assert_eq!(snap["platform"], std::env::consts::OS);
+        assert!(snap["error"].is_null());
     }
 
     #[test]

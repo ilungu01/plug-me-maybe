@@ -15,16 +15,18 @@ use std::sync::{Mutex, PoisonError};
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::model::{DeviceView, Thresholds};
 use crate::service::{AppState, State};
 use crate::tray_icon_render::{IconCache, IconKey, SIZE};
+use crate::{commands, windows_ui};
 
 /// Id of the single tray icon.
 pub const TRAY_ID: &str = "main";
 
+const MENU_OPEN: &str = "open";
 const MENU_REFRESH: &str = "refresh";
 const MENU_PAUSE: &str = "pause";
 const MENU_QUIT: &str = "quit";
@@ -205,6 +207,18 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&handles.menu)
         .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
+        // Left-click opens the window. Linux tray hosts don't report clicks, so the
+        // menu has *Open window* too.
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                windows_ui::open_main(tray.app_handle());
+            }
+        })
         .build(app)?;
 
     cache.shown = Some(model);
@@ -300,6 +314,13 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> 
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
     items.push(Box::new(MenuItem::with_id(
         app,
+        MENU_OPEN,
+        "Open window",
+        true,
+        None::<&str>,
+    )?));
+    items.push(Box::new(MenuItem::with_id(
+        app,
         MENU_REFRESH,
         "Refresh now",
         true,
@@ -325,6 +346,7 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> 
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
+        MENU_OPEN => windows_ui::open_main(app),
         MENU_REFRESH => app.state::<AppState>().request_refresh(),
         MENU_PAUSE => {
             {
@@ -337,6 +359,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 }
             }
             refresh(app);
+            commands::emit_devices_updated(app);
         }
         MENU_QUIT => app.exit(0),
         _ => {}

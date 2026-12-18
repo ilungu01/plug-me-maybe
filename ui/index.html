@@ -4,9 +4,80 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Plug Me Maybe</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="main.js"></script>
   </head>
   <body>
-    <!-- Placeholder: the main window UI arrives in phase 4. -->
-    <h1>Plug Me Maybe</h1>
+    <header class="header">
+      <div class="header-text">
+        <h1>Devices</h1>
+        <p id="status" class="status" aria-live="polite">Checking devices…</p>
+      </div>
+      <button id="refresh" type="button" class="button">Refresh</button>
+    </header>
+
+    <main>
+      <div id="error" class="banner" role="alert" hidden></div>
+
+      <ul id="devices" class="devices" aria-label="Devices, lowest battery first"></ul>
+      <p id="empty" class="empty" hidden>
+        No connected Bluetooth devices are reporting a battery level. If your OS shows a battery %
+        for a device, it should appear here.
+      </p>
+
+      <section class="settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+        <form id="settings" novalidate>
+          <label class="field">
+            <span class="field-label">Low battery warning at</span>
+            <span class="field-input">
+              <input name="lowThreshold" type="number" inputmode="numeric" min="2" max="95" step="1" required />
+              <span class="unit">%</span>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">Critical warning at</span>
+            <span class="field-input">
+              <input name="criticalThreshold" type="number" inputmode="numeric" min="1" max="94" step="1" required />
+              <span class="unit">%</span>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">Check every</span>
+            <span class="field-input">
+              <input name="intervalSecs" type="number" inputmode="numeric" min="30" max="900" step="10" required />
+              <span class="unit">s</span>
+            </span>
+          </label>
+          <label class="toggle">
+            <input name="notifications" type="checkbox" />
+            <span>System notifications</span>
+          </label>
+          <label class="toggle">
+            <input name="popup" type="checkbox" />
+            <span>On-screen popup when a battery is critical</span>
+          </label>
+          <label id="macos-only" class="toggle" hidden>
+            <input name="macosSystemProfiler" type="checkbox" />
+            <span>Read AirPods and Beats levels (slower; checked every 10 min)</span>
+          </label>
+          <p id="settings-error" class="form-error" role="alert" hidden></p>
+          <p id="settings-saved" class="saved" aria-live="polite"></p>
+        </form>
+      </section>
+    </main>
+
+    <template id="device-row">
+      <li class="device">
+        <div class="device-top">
+          <span class="name"></span>
+          <span class="pct"></span>
+        </div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div class="fill"></div>
+        </div>
+        <p class="detail"></p>
+      </li>
+    </template>
   </body>
 </html>
