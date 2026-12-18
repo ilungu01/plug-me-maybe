@@ -20,3 +20,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
+
+# Linux backend: BlueZ over D-Bus. Both crates are already in the Linux dependency
+# tree (zbus 5 via tauri-plugin-notification).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

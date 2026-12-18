@@ -45,5 +45,15 @@ Terminal in System Settings → Notifications.
       cards appear.
 - [ ] *Pause alerts for 1 h*: no notifications or cards until the pause ends.
 
+## Linux (BlueZ), without `--demo`
+- [ ] A connected BLE device that shows a battery % in the desktop's Bluetooth settings appears
+      in the tray and the window, named by its alias.
+- [ ] Disconnecting it removes it within about a second, without waiting for the interval.
+      Reconnecting brings it back.
+- [ ] `sudo systemctl stop bluetooth`: the tray and window say "Bluetooth service not available".
+      `sudo systemctl start bluetooth`: devices come back on their own.
+- [ ] Earbuds with per-bud batteries (if BlueZ publishes them) show Left/Right/Case in the
+      window's detail line.
+
 ## Lifecycle
 - [ ] *Quit* from the tray ends the process.

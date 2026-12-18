@@ -3,8 +3,9 @@
 A small tray app for Linux, macOS and Windows that watches the battery level of your connected
 Bluetooth devices and warns you before one of them switches off.
 
-> **Status:** early development (phase 5 of 10). Tray, main window, notifications and alert cards
-> work with fake devices (`--demo`); real Bluetooth backends are still to come.
+> **Status:** early development (phase 6 of 10). Tray, main window, notifications and alert cards
+> work; real battery levels are read on Linux (BlueZ). Windows and macOS readers are still to
+> come; use `--demo` there.
 
 ## Run it
 
@@ -36,6 +37,34 @@ coming from Terminal; a bundled app shows its own name.
 Manual test checklist: [docs/TESTING.md](docs/TESTING.md).
 
 Settings are saved as JSON in the OS config folder (`com.plugmemaybe.app/settings.json`).
+
+## Where the battery levels come from
+
+The app only reads what the OS already knows. It never pairs with, connects to or scans for
+devices.
+
+### Linux
+
+The app reads levels from **BlueZ** over D-Bus: connected devices that publish
+`org.bluez.Battery1`. That covers most BLE devices (mice, keyboards, many earbuds) and anything
+PipeWire or PulseAudio forwards to BlueZ. It updates as soon as BlueZ reports a change, and also
+checks on the interval as a fallback. If BlueZ isn't running, the app shows "Bluetooth service not
+available" and keeps retrying.
+
+- **Classic headsets (HFP):** many only report their battery through the hands-free profile.
+  PipeWire or PulseAudio reads those reports and hands them to BlueZ through its battery-provider
+  API. Since BlueZ's late-2023 releases that API is no longer experimental, so it works out of the
+  box. On **older BlueZ**, enable it in `/etc/bluetooth/main.conf`:
+
+  ```ini
+  [General]
+  Experimental = true
+  ```
+
+  Then run `sudo systemctl restart bluetooth`. Some headsets still report nothing; that depends on
+  the headset and the PipeWire version.
+- **GNOME** shows tray icons only with the *AppIndicator and KStatusNotifierItem Support*
+  extension.
 
 ## License
 

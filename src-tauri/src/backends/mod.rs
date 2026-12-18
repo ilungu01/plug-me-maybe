@@ -5,6 +5,7 @@
 //! with fixtures on every OS.
 
 pub mod demo;
+pub mod linux;
 
 use std::sync::Arc;
 
@@ -26,13 +27,19 @@ pub trait Backend: Send + Sync + 'static {
 
 /// The backend for the OS this build runs on.
 pub fn platform() -> Arc<dyn Backend> {
-    // Phases 6–8 add the Linux, Windows and macOS backends here.
+    #[cfg(target_os = "linux")]
+    return Arc::new(linux::BluezBackend::new());
+
+    // Phases 7–8 add the Windows and macOS backends here.
+    #[cfg(not(target_os = "linux"))]
     Arc::new(Unsupported)
 }
 
 /// Placeholder for an OS without a backend (yet).
+#[cfg(not(target_os = "linux"))]
 struct Unsupported;
 
+#[cfg(not(target_os = "linux"))]
 impl Backend for Unsupported {
     fn read(&self) -> anyhow::Result<Vec<Device>> {
         anyhow::bail!("Reading battery levels isn't supported on this OS yet. Try --demo.")

@@ -174,3 +174,56 @@ This log records where the implementation differs from PLAN.md or fills in a det
   - Card: "Charge now: MX Master" / "8 % left. It will switch off in about 12 min. Plug it in
     now." Without an estimate, the card says "It will switch off soon."
 - **The phase 3 stderr alert lines are gone.** Notifications replace them.
+
+## Phase 6: Linux backend (BlueZ)
+
+- **zbus 5, `tokio` feature, default features off.** The Linux build already contains zbus 5
+  (via `tauri-plugin-notification`) and zbus 6 (via `notify-rust`). Reusing 5 adds no new crate.
+  `futures-util` (already in the tree) provides `select_all` over the three signal streams.
+- **Sync `read()` over async zbus:** the service runs `read()` on a blocking thread, which blocks
+  on Tauri's runtime (`async_runtime::handle().block_on`). Blocking there is allowed, and the
+  `Backend` trait stays the same for every OS. The D-Bus connection is reused between reads and
+  dropped after an unexpected error, so the next read reconnects.
+- **Error messages:**
+  - `ServiceUnknown` or `NameHasNoOwner` from `org.bluez` → "Bluetooth service not available".
+  - No system bus at all → "Can't reach the system D-Bus: …".
+  - The service loop keeps polling, so the app recovers on its own.
+- **Signals:** three match rules.
+  - `PropertiesChanged` under `/org/bluez`.
+  - `InterfacesAdded`/`InterfacesRemoved` on `/`.
+  - `NameOwnerChanged` for `org.bluez`, an addition so devices reappear as soon as BlueZ
+    restarts.
+
+  A read is triggered by:
+  - any `Battery1` change
+  - `Device1.Connected` or `Device1.Alias` changing (Alias is an addition, so renames show)
+  - `Device1`/`Battery1` interfaces being added or removed
+- **"Debounced by 500 ms"** is implemented as coalescing: the first relevant signal starts a
+  500 ms window, later signals in that window are swallowed, then one read happens. A
+  continuous stream of signals therefore can't postpone reads forever, which a resetting
+  debounce would allow. If the bus or BlueZ goes away, the watcher retries every 60 s, and
+  polling covers the gap.
+- **Only `Device1` and `Battery1` are converted** from `GetManagedObjects`; the rest of the reply
+  is dropped right away.
+- **Component batteries:** current BlueZ (doc dated Oct 2023) can publish per-component
+  batteries as separate `Battery1` objects (`…/dev_XX/battery_<id>`, marked experimental). They
+  link to their device through the `Device` property, or through the parent path if that property
+  is missing. They become components named after `Identifier`, e.g. "left" → "Left". A "case"
+  battery is then ignored by the alert rules, as for any device. A device with only component
+  batteries is kept, an extension of §4's "has `Battery1`" rule.
+- **VERIFY resolved (`Experimental = true`):** current BlueZ docs no longer mark
+  `BatteryProviderManager1` or `Battery1.Percentage` as experimental. A 2023 patch removed the
+  marker, and the docs don't mention `main.conf`. PipeWire/PulseAudio use that API to forward HFP
+  headset levels. So `Experimental = true` is only needed on older BlueZ, and the README says
+  that. Sources: BlueZ `doc/org.bluez.BatteryProviderManager.rst` and `doc/org.bluez.Battery.rst`
+  (master), plus the 2023 patch thread on lore.kernel.org.
+- **How the Linux build was checked on macOS** (no Linux machine or Docker here, and no CI for
+  now): `cargo check` and `cargo clippy -- -D warnings` for `aarch64-unknown-linux-gnu`.
+  - Each GTK/WebKit `system-deps` library was given `SYSTEM_DEPS_<NAME>_NO_PKG_CONFIG=1` and
+    `SYSTEM_DEPS_<NAME>_LIB=placeholder`.
+  - `PKG_CONFIG` pointed at a stub that reports success, for `libdbus-sys`.
+  - This type-checks everything, including the zbus code, but links nothing and runs nothing.
+- **Linux build prerequisite to verify in phase 10:** `tao` 0.38 links `libdbus` on Linux
+  (`dbus` → `libdbus-sys`), so building needs `libdbus-1-dev` and `pkg-config`. The plan's apt
+  list doesn't name them; they may come in through the WebKit dev packages. To be checked
+  against the Tauri prerequisites page.
