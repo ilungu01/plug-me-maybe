@@ -38,6 +38,13 @@ Manual test checklist: [docs/TESTING.md](docs/TESTING.md).
 
 Settings are saved as JSON in the OS config folder (`com.plugmemaybe.app/settings.json`).
 
+### Checking the Linux build from macOS or Windows
+
+There is no CI, so `scripts/check-linux.sh` type-checks and lints the Linux build from another OS
+(`cargo check` + `cargo clippy -D warnings` for `aarch64-unknown-linux-gnu`; pass another target
+as the first argument). It needs `rustup` and `python3`, links and runs nothing, and so can't
+replace testing on a Linux machine.
+
 ## Where the battery levels come from
 
 The app only reads what the OS already knows. It never pairs with, connects to or scans for

@@ -218,7 +218,7 @@ This log records where the implementation differs from PLAN.md or fills in a det
   that. Sources: BlueZ `doc/org.bluez.BatteryProviderManager.rst` and `doc/org.bluez.Battery.rst`
   (master), plus the 2023 patch thread on lore.kernel.org.
 - **How the Linux build was checked on macOS** (no Linux machine or Docker here, and no CI for
-  now): `cargo check` and `cargo clippy -- -D warnings` for `aarch64-unknown-linux-gnu`.
+  now; `scripts/check-linux.sh` repeats this): `cargo check` and `cargo clippy -- -D warnings` for `aarch64-unknown-linux-gnu`.
   - Each GTK/WebKit `system-deps` library was given `SYSTEM_DEPS_<NAME>_NO_PKG_CONFIG=1` and
     `SYSTEM_DEPS_<NAME>_LIB=placeholder`.
   - `PKG_CONFIG` pointed at a stub that reports success, for `libdbus-sys`.
@@ -227,3 +227,13 @@ This log records where the implementation differs from PLAN.md or fills in a det
   (`dbus` → `libdbus-sys`), so building needs `libdbus-1-dev` and `pkg-config`. The plan's apt
   list doesn't name them; they may come in through the WebKit dev packages. To be checked
   against the Tauri prerequisites page.
+
+## Linux check script
+
+- **`scripts/check-linux.sh`** (at the user's request, since there's no CI) runs the phase 6
+  cross-check: `cargo check` and `cargo clippy -D warnings` for a Linux target. It reads the
+  `system-deps` library names from `cargo metadata --filter-platform <target>` instead of a
+  hard-coded list, so dependency updates don't break it. The `pkg-config` stub lives in a temp
+  folder that is removed on exit. On a Linux host it runs the normal clippy and tests instead.
+  It needs `rustup` and `python3`, the latter only to read the metadata JSON.
+- It was confirmed to exit non-zero (101) on a Linux-only type error.
