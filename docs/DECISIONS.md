@@ -237,3 +237,49 @@ This log records where the implementation differs from PLAN.md or fills in a det
   folder that is removed on exit. On a Linux host it runs the normal clippy and tests instead.
   It needs `rustup` and `python3`, the latter only to read the metadata JSON.
 - It was confirmed to exit non-zero (101) on a Linux-only type error.
+
+## Phase 7: Windows backend
+
+- **One API for everything: `DevGetObjects` (DeviceQuery, `windows-sys` 0.61).** The plan named
+  SetupAPI or `CM_Get_Device_ID_ListW` for the nodes. The connection check below needs the
+  device-query API anyway, and it can also list the nodes with their properties in one call
+  (filter: `IsPresent` and enumerator `BTHENUM`/`BTHLE`/`BTHLEDEVICE`). One API, one way to free
+  results, no buffer-size loops. A read is two calls. `windows-sys` 0.61 is already in the
+  Windows dependency tree (tray-icon, muda), so this adds no crate.
+- **Minimum Windows 10 1809:** `DevGetObjects` exists since then, and its DLL is imported at load
+  time. Every Windows version still in support is newer.
+- **VERIFY resolved (is the device connected?):** the battery property keeps its last value after
+  a device disconnects. I chose the documented association-endpoint property
+  `System.Devices.Aep.IsConnected` (`{A35996AB-11CF-4935-8B61-A6761081ECDF}`, 7). Settings and the
+  WinRT `BluetoothDevice` APIs are built on these endpoints.
+  - The query asks only for **paired** endpoints (`System.Devices.Aep.IsPaired`, pid 16) of the
+    Bluetooth and Bluetooth LE protocols (`{e0cbf06c-…}`, `{bb7bb05e-…}`). Microsoft's docs say
+    asking for unpaired devices is what makes Windows scan.
+  - The endpoints are matched to nodes by MAC address: `System.Devices.Aep.DeviceAddress` (pid
+    12), or else the end of the endpoint's ID.
+  - Rejected: WinRT `BluetoothDevice.ConnectionStatus` (needs the heavy `windows` crate's WinRT
+    projection and async calls per device); the community-known node property
+    `{83DA6326-97A6-4088-9453-A1923F573B29}, 15` (not in the SDK headers, undocumented);
+    `DEVPKEY_DeviceContainer_IsConnected` (one more lookup per device, through container IDs).
+  - **Fail-open:** a device is hidden only when its endpoint says "not connected". If the endpoint
+    query fails, an endpoint has no `IsConnected` value, or no endpoint matches the MAC, the device
+    stays visible with its level. A stale level is better than a device that silently vanishes.
+    The failure is logged once.
+- **Names:** the endpoint's `System.ItemNameDisplay` (the same key as `DEVPKEY_NAME`), which is the
+  name Settings shows, including the user's rename. The fallback is the shortest node name
+  ("WH-1000XM4", not "WH-1000XM4 Hands-Free AG"), then the MAC.
+- **MAC from instance IDs:** the last 12-hex-digit token outside `{GUID}`s. Service GUIDs contain
+  the Bluetooth base UUID, whose last group `00805F9B34FB` is also 12 hex digits. The all-zero
+  address of the PC's own adapter services is ignored. Covered by tests for the classic profile,
+  classic device, LE device and LE GATT-service ID formats.
+- **No change events:** the plan marks them optional. A read is two in-process calls, and the
+  interval poll plus *Refresh now* is enough. A `DevCreateObjectQuery` watcher can be added later
+  if needed.
+- **No console window:** the backend starts no processes. The release build already uses
+  `windows_subsystem = "windows"`.
+- **How the Windows build was checked on macOS:** `cargo check` and `cargo clippy -- -D warnings`
+  for `x86_64-pc-windows-msvc` (`scripts/check-windows.sh`). Tauri's build script embeds the icon
+  and manifest with a resource compiler; `RC` points it at a stub that claims to be windres and
+  writes an empty file. This type-checks the FFI but links and runs nothing. I confirmed the script
+  fails (exit 101) on an error planted in the Windows-only code, which the macOS build doesn't
+  compile.

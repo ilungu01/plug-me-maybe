@@ -3,8 +3,8 @@
 A small tray app for Linux, macOS and Windows that watches the battery level of your connected
 Bluetooth devices and warns you before one of them switches off.
 
-> **Status:** early development (phase 6 of 10). Tray, main window, notifications and alert cards
-> work; real battery levels are read on Linux (BlueZ). Windows and macOS readers are still to
+> **Status:** early development (phase 7 of 10). Tray, main window, notifications and alert cards
+> work; real battery levels are read on Linux (BlueZ) and Windows. The macOS reader is still to
 > come; use `--demo` there.
 
 ## Run it
@@ -38,12 +38,16 @@ Manual test checklist: [docs/TESTING.md](docs/TESTING.md).
 
 Settings are saved as JSON in the OS config folder (`com.plugmemaybe.app/settings.json`).
 
-### Checking the Linux build from macOS or Windows
+### Checking the other OSes' builds
 
-There is no CI, so `scripts/check-linux.sh` type-checks and lints the Linux build from another OS
-(`cargo check` + `cargo clippy -D warnings` for `aarch64-unknown-linux-gnu`; pass another target
-as the first argument). It needs `rustup` and `python3`, links and runs nothing, and so can't
-replace testing on a Linux machine.
+There is no CI, so two scripts type-check and lint the build for another OS from the one you're
+on (`cargo check` + `cargo clippy -D warnings` for that target; pass another target as the first
+argument):
+
+- `scripts/check-linux.sh`: Linux (`aarch64-unknown-linux-gnu`). Needs `rustup` and `python3`.
+- `scripts/check-windows.sh`: Windows (`x86_64-pc-windows-msvc`). Needs `rustup`.
+
+They link and run nothing, so they can't replace testing on that OS.
 
 ## Where the battery levels come from
 
@@ -72,6 +76,13 @@ available" and keeps retrying.
   the headset and the PipeWire version.
 - **GNOME** shows tray icons only with the *AppIndicator and KStatusNotifierItem Support*
   extension.
+
+### Windows
+
+The app reads the battery level Windows itself shows in **Settings → Bluetooth & devices**. If
+Windows shows no percentage for a device, the app can't either. A device that is paired but not
+connected is hidden, even though Windows keeps its last level. Needs Windows 10 version 1809 or
+newer (every supported Windows qualifies).
 
 ## License
 

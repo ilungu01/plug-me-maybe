@@ -55,5 +55,16 @@ Terminal in System Settings → Notifications.
 - [ ] Earbuds with per-bud batteries (if BlueZ publishes them) show Left/Right/Case in the
       window's detail line.
 
+## Windows, without `--demo`
+- [ ] Every device that shows a battery % in Settings → Bluetooth & devices appears once, with
+      the same name and the same % (a headset with several profiles must not appear twice).
+- [ ] Renaming a device in Settings shows the new name after *Refresh now*.
+- [ ] Turn a device off (or disconnect it in Settings): it disappears after *Refresh now*. Turn it
+      on again: it comes back.
+- [ ] Turning Bluetooth off in Settings: no error, the list just empties.
+- [ ] *Refresh now* feels instant (the read takes milliseconds; a pause of seconds would mean
+      Windows is scanning, which it must not).
+- [ ] No console window ever flashes.
+
 ## Lifecycle
 - [ ] *Quit* from the tray ends the process.

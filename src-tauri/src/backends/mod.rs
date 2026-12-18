@@ -6,6 +6,7 @@
 
 pub mod demo;
 pub mod linux;
+pub mod windows;
 
 use std::sync::Arc;
 
@@ -30,16 +31,19 @@ pub fn platform() -> Arc<dyn Backend> {
     #[cfg(target_os = "linux")]
     return Arc::new(linux::BluezBackend::new());
 
-    // Phases 7–8 add the Windows and macOS backends here.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Arc::new(windows::WindowsBackend::new());
+
+    // Phase 8 adds the macOS backend here.
+    #[cfg(not(any(target_os = "linux", windows)))]
     Arc::new(Unsupported)
 }
 
 /// Placeholder for an OS without a backend (yet).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct Unsupported;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Backend for Unsupported {
     fn read(&self) -> anyhow::Result<Vec<Device>> {
         anyhow::bail!("Reading battery levels isn't supported on this OS yet. Try --demo.")
