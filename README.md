@@ -22,4 +22,4 @@ and choose **Quit** to exit.
 
 ## License
 
-To be decided.
+[MIT](LICENSE)

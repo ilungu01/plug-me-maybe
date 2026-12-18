@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Warns you before your Bluetooth devices run out of battery"
 edition = "2024"
 rust-version = "1.92"
-license = ""
+license = "MIT"
 publish = false
 
 [lib]
