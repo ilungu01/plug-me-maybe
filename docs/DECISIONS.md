@@ -441,3 +441,68 @@ This log records where the implementation differs from PLAN.md or fills in a det
   and Linux versions are linked and bundled, and the first bundling on any system: the Tauri CLI
   isn't installed on the development Mac, so nothing has been bundled locally. Expect a round of
   fixes.
+
+## The hedgehog-case flow: HyperX dongle on Windows
+
+- **Name:** the flow is called hedgehog-case in the code (`backends/hedgehog_case.rs`, source
+  `hedgehog-case`), as the user asked.
+- **Why:** the HyperX Pulsefire Haste 2 Core Wireless will be used on Windows with its 2.4 GHz
+  dongle. Over the dongle, Windows never learns the mouse's level, so the Bluetooth read can't see
+  it. Only HyperX NGENUITY (Legacy) shows it, and HyperX has no app for macOS.
+- **A deliberate exception to "only read what the OS knows":** the Windows backend writes two
+  queries to the dongle. They are read-only (link state, battery) and change no setting. The plan
+  lists talking to devices as a non-goal; the user asked for this one.
+- **The protocol is reverse-engineered, not documented:** it comes from
+  `krisgfx9/Wireless-Device-Battery-Monitor` (`src/drivers/hyperx.cpp`; its author tested the
+  Core on Windows 11 and saw the same level as NGENUITY) and `PMarinov1994/ngenuity-linux-cli`
+  (`docs/protocol`). Both are GPL-3.0, so only the facts were used and the code is new. In short:
+  - USB `03F0:0AB5`, the vendor-defined collection (usage page `FF00`, interface 2).
+  - Numbered reports, where the report ID is the command byte. A request is the two bytes
+    zero-padded to `OutputReportByteLength`.
+  - `52 01` → `53 01 xx`: the mouse is linked when `xx != 0`. `50 02` → `51 02 <level>`.
+  - The level is trusted only 6 s after the link was first seen: for 2–5 s after power-on the
+    mouse reports 40 %.
+  - A firmware update could change any of this.
+- **Additive, so nothing changes without the dongle:** every Windows read first does the
+  Bluetooth read as before. Then one more `DevGetObjects` call looks for the dongle's HID
+  interfaces by USB ID (plus `GUID_DEVINTERFACE_HID`, enabled). The filter uses the same
+  properties as WinRT's `HidDevice.GetDeviceSelector`. With no dongle, that call finds nothing and
+  the read is exactly the old one. With it, the mouse is added to the list:
+  - **id** `hedgehog-case:03F0:0AB5`, **name** `ej-tvoiu-mati` (the user chose it), **source**
+    `hedgehog-case`.
+  - **The dongle says the mouse isn't linked** (off, or switched to Bluetooth): the mouse is hidden.
+    This matches how Bluetooth devices that aren't connected are hidden. In Bluetooth mode the
+    Bluetooth read shows it if Windows has its level, so it never appears twice.
+  - **While the level settles,** after the mouse comes on, the dongle is plugged in, or the app
+    starts, the mouse shows with no level. A one-shot timer thread asks the service for a re-read
+    through `Backend::subscribe` once the level is trusted, so it shows up about 6 s later instead
+    of at the next interval.
+  - **Dongle found but can't be opened, or no reply:** the mouse shows with no level and the
+    problem is logged. A dongle problem never fails the read, so the Bluetooth devices always show.
+- **A first read waits too.** The reference driver trusts the first reading after the app starts.
+  This app is likely to start at login, just when the dongle and mouse are reconnecting, so a
+  first reading could be the bogus 40 %. The cost is about 6 s without a level after each start.
+- **Known gap:** if the mouse is switched off and on between two reads, the app never sees the
+  link drop. A read in the next 2–5 s can then still get 40 %, which the following read corrects.
+  With the default thresholds (20 % and 10 %), 40 % raises no alert. With a low threshold of
+  40 % or more, it could raise a false one.
+- **I/O:** the dongle is opened for each read and closed after it, which also handles unplugging.
+  It's opened shared for reading and writing with overlapped I/O, so it coexists with NGENUITY. A
+  vendor collection needs no administrator rights. A query writes, then reads input reports until
+  its reply arrives (others are skipped) or 400 ms pass. The battery query gets 3 tries, since a
+  waking mouse may miss the first. The worst case, with a dongle that never answers, is about
+  1.6 s per read. A timed-out read is cancelled and waited for before its buffer is freed.
+- **Diagnostics in a file, because release builds have no console:** the app logs to
+  `%TEMP%\plug-me-maybe-hedgehog-case.log` and to stderr (`cargo run`). It logs "dongle found"
+  (with its interfaces and report lengths) and "no dongle", each once per change, every problem
+  once until it changes, and every report sent and received with a one-line result per read.
+  - The trace is how the protocol gets checked against the real mouse from a build made by GitHub
+    Actions.
+  - Each app start begins the file afresh, and it stops growing at 1 MiB. That's a few days at
+    the default interval.
+  - It holds only device paths and report bytes.
+  - It goes in `%TEMP%` because the backend has no Tauri handle for the app's own folders.
+  - It can be dropped once the protocol is confirmed.
+- **Not verified:** none of this has run on Windows or against the mouse. `scripts/check-windows.sh`
+  type-checks and lints the FFI, and the protocol logic is unit-tested with a scripted transport
+  on every OS.

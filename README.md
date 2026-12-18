@@ -115,6 +115,14 @@ Windows shows no percentage for a device, the app can't either. A device that is
 connected is hidden, even though Windows keeps its last level. Needs Windows 10 version 1809 or
 newer (every supported Windows qualifies).
 
+**HyperX Pulsefire Haste 2 Core Wireless on its 2.4 GHz dongle (the hedgehog-case flow):**
+Windows never learns this mouse's level, so when the dongle (USB `03F0:0AB5`) is plugged in, the
+app asks it directly. This is the app's only exception to reading what the OS knows. The mouse is
+listed as `ej-tvoiu-mati`, and after it's switched on its level takes about 6 s to appear. The
+protocol is reverse-engineered, not documented by HyperX, so a firmware update could break it.
+Without the dongle nothing changes. What happens is logged to
+`%TEMP%\plug-me-maybe-hedgehog-case.log`.
+
 ### macOS
 
 Two sources, merged by Bluetooth address:
