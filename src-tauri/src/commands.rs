@@ -46,7 +46,7 @@ pub fn set_settings(
 /// Read the devices now instead of waiting for the next poll.
 #[tauri::command]
 pub fn refresh_now(state: TauriState<'_, AppState>) {
-    state.request_refresh();
+    state.request_user_refresh();
 }
 
 /// Pushes a fresh [`Snapshot`] to the main window, if it is open. With no window

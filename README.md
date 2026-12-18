@@ -3,9 +3,9 @@
 A small tray app for Linux, macOS and Windows that watches the battery level of your connected
 Bluetooth devices and warns you before one of them switches off.
 
-> **Status:** early development (phase 7 of 10). Tray, main window, notifications and alert cards
-> work; real battery levels are read on Linux (BlueZ) and Windows. The macOS reader is still to
-> come; use `--demo` there.
+> **Status:** early development (phase 8 of 10). Tray, main window, notifications and alert cards
+> work, and real battery levels are read on Linux, Windows and macOS. Polish (autostart, single
+> instance) and final docs are still to come.
 
 ## Run it
 
@@ -83,6 +83,24 @@ The app reads the battery level Windows itself shows in **Settings → Bluetooth
 Windows shows no percentage for a device, the app can't either. A device that is paired but not
 connected is hidden, even though Windows keeps its last level. Needs Windows 10 version 1809 or
 newer (every supported Windows qualifies).
+
+### macOS
+
+Two sources, merged by Bluetooth address:
+
+- **IOKit**, on every check: any device that reports a `BatteryPercent` to the system, such as
+  Magic Mouse, Magic Keyboard, Magic Trackpad and many other mice, keyboards and game controllers.
+  This is cheap.
+- **`system_profiler`**, for AirPods and Beats (Left / Right / Case), other headphones, and any
+  other connected device that macOS has a level for but IOKit doesn't: at most every 10 minutes,
+  and whenever you choose **Refresh now**. It's slower, so these levels can lag by up to 10
+  minutes, and a pair you just put away can stay listed until the next check. Turn it off in
+  Settings ("Read headphone and AirPods levels").
+
+If the Bluetooth menu in the menu bar shows no battery % for a device, the app can't show one
+either. That's common for keyboards and mice that don't report their level over Bluetooth, and
+for anything connected through a USB receiver (e.g. Logitech Unifying or Bolt), whose level only
+the maker's own app can read.
 
 ## License
 

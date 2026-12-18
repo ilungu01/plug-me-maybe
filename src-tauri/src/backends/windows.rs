@@ -18,6 +18,7 @@
 
 use std::collections::BTreeMap;
 
+use super::normalize_mac;
 use crate::model::Device;
 
 pub const SOURCE: &str = "windows";
@@ -73,24 +74,6 @@ pub fn mac_from_instance_id(instance_id: &str) -> Option<String> {
         .rsplit(|c: char| !c.is_ascii_alphanumeric())
         .find(|token| token.len() == 12 && token.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(normalize_mac)
-}
-
-/// `aa:bb:cc:dd:ee:ff`, `AA-BB-…` or `aabbccddeeff` → `AA:BB:CC:DD:EE:FF`.
-pub fn normalize_mac(raw: &str) -> Option<String> {
-    let digits: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, ':' | '-' | '.'))
-        .collect();
-    if digits.len() != 12
-        || !digits.bytes().all(|b| b.is_ascii_hexdigit())
-        || digits.bytes().all(|b| b == b'0')
-    {
-        return None;
-    }
-    let upper = digits.to_ascii_uppercase();
-    let pairs: Vec<&str> = (0..12).step_by(2).map(|i| &upper[i..i + 2]).collect();
-    Some(pairs.join(":"))
 }
 
 /// An endpoint's address: its `DeviceAddress` property, or else the end of its
@@ -186,7 +169,7 @@ mod ffi {
     use windows_sys::core::GUID;
 
     use super::{ENUMERATORS, Endpoint, Node, endpoint_address, merge};
-    use crate::backends::Backend;
+    use crate::backends::{Backend, ReadRequest};
     use crate::model::Device;
 
     /// The level shown in Settings → Bluetooth (BYTE, percent).
@@ -225,7 +208,7 @@ mod ffi {
     }
 
     impl Backend for WindowsBackend {
-        fn read(&self) -> anyhow::Result<Vec<Device>> {
+        fn read(&self, _request: &ReadRequest) -> anyhow::Result<Vec<Device>> {
             let nodes = read_nodes().map_err(|e| {
                 anyhow::anyhow!("Couldn't read Bluetooth devices from Windows ({e})")
             })?;
@@ -572,25 +555,6 @@ mod tests {
             r"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002046D"
         ));
         assert!(!is_bluetooth_node("BTHENUM"));
-    }
-
-    #[test]
-    fn addresses_are_normalized() {
-        assert_eq!(
-            normalize_mac("aa:bb:cc:dd:ee:0f").as_deref(),
-            Some("AA:BB:CC:DD:EE:0F")
-        );
-        assert_eq!(
-            normalize_mac("AA-BB-CC-DD-EE-0F").as_deref(),
-            Some("AA:BB:CC:DD:EE:0F")
-        );
-        assert_eq!(
-            normalize_mac(" aabbccddee0f ").as_deref(),
-            Some("AA:BB:CC:DD:EE:0F")
-        );
-        assert_eq!(normalize_mac("aa:bb:cc:dd:ee"), None);
-        assert_eq!(normalize_mac("gg:bb:cc:dd:ee:ff"), None);
-        assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
     }
 
     #[test]

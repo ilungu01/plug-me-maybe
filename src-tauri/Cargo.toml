@@ -35,3 +35,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_Devices_Properties",
   "Win32_Foundation",
 ] }
+
+# macOS backend: IOKit for HID devices. core-foundation 0.10 is already in the macOS
+# dependency tree (tao); io-kit-sys is a thin declarations crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+io-kit-sys = "0.5"
+core-foundation = "0.10"

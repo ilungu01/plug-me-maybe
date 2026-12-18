@@ -7,6 +7,7 @@
 //! changed.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
-use crate::backends::Backend;
+use crate::backends::{Backend, ReadRequest};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 use crate::model::{self, Alert, AlertCard, Device, DeviceView, Level};
@@ -163,6 +164,8 @@ impl State {
 pub struct AppState {
     state: Mutex<State>,
     refresh_tx: mpsc::Sender<()>,
+    /// Set by *Refresh now*, taken by the next read.
+    user_refresh: AtomicBool,
 }
 
 impl AppState {
@@ -173,6 +176,7 @@ impl AppState {
         let app_state = Self {
             state: Mutex::new(state),
             refresh_tx,
+            user_refresh: AtomicBool::new(false),
         };
         (app_state, refresh_rx)
     }
@@ -181,9 +185,24 @@ impl AppState {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ask the service to read the devices now.
+    /// Ask the service to read the devices now, e.g. after a settings change.
     pub fn request_refresh(&self) {
         let _ = self.refresh_tx.try_send(());
+    }
+
+    /// *Refresh now*: like [`request_refresh`](Self::request_refresh), and the read
+    /// may also do the expensive work a backend otherwise rate-limits.
+    pub fn request_user_refresh(&self) {
+        self.user_refresh.store(true, Ordering::Relaxed);
+        self.request_refresh();
+    }
+
+    /// What the next read should know.
+    fn read_request(&self) -> ReadRequest {
+        ReadRequest {
+            user: self.user_refresh.swap(false, Ordering::Relaxed),
+            system_profiler: self.lock().settings.macos_system_profiler,
+        }
     }
 }
 
@@ -226,7 +245,8 @@ async fn next_change(changes: &mut Option<mpsc::Receiver<()>>) -> bool {
 
 async fn tick(app: &AppHandle, backend: &Arc<dyn Backend>) {
     let reader = Arc::clone(backend);
-    let read = tauri::async_runtime::spawn_blocking(move || reader.read())
+    let request = app.state::<AppState>().read_request();
+    let read = tauri::async_runtime::spawn_blocking(move || reader.read(&request))
         .await
         .unwrap_or_else(|e| {
             Err(anyhow::anyhow!(

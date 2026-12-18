@@ -66,5 +66,16 @@ Terminal in System Settings → Notifications.
       Windows is scanning, which it must not).
 - [ ] No console window ever flashes.
 
+## macOS, without `--demo`
+- [ ] A Magic Mouse / Keyboard / Trackpad (or another mouse or keyboard that macOS shows a battery
+      for) appears with the same % as in the menu bar's Bluetooth menu.
+- [ ] AirPods (or Beats) appear with Left / Right / Case in the window's detail line. The tray
+      shows the lower earbud, not the case.
+- [ ] Put the AirPods in their case and close it, then **Refresh now**: they disappear. Without
+      **Refresh now** they disappear within 10 minutes.
+- [ ] Turn off "Read headphone and AirPods levels" in Settings: AirPods disappear at once and the Magic
+      devices stay. Turn it back on: AirPods come back at once.
+- [ ] Activity Monitor: no `system_profiler` process lingers, and the app idles at 0 % CPU.
+
 ## Lifecycle
 - [ ] *Quit* from the tray ends the process.

@@ -283,3 +283,63 @@ This log records where the implementation differs from PLAN.md or fills in a det
   writes an empty file. This type-checks the FFI but links and runs nothing. I confirmed the script
   fails (exit 101) on an error planted in the Windows-only code, which the macOS build doesn't
   compile.
+
+## Phase 8: macOS backend
+
+- **IOKit matches on the property, not a class.** The plan suggested matching
+  `AppleDeviceManagementHIDEventService` and flagged the class list for checking. Scripts and forums
+  show the class name changing between macOS versions (`AppleDeviceManagementHIDEventService`,
+  `AppleHSBluetoothDevice`, older `AppleBluetoothHIDKeyboard`/`BNBMouseDevice`). So the matching
+  dictionary is `{ IOPropertyExistsMatch: "BatteryPercent" }`, a documented key in `IOKitKeys.h`:
+  every service that has the property, whatever its class.
+  - Checked on this Mac: matching on `Product` returned the same 170 services as
+    `ioreg -r -k Product`.
+  - `Product` and `DeviceAddress` are read with `IORegistryEntrySearchCFProperty`, from the service
+    or else its parents. `BatteryPercent` is read from the service itself.
+- **No leaks:** registry entries and iterators are released through a small RAII wrapper. CF values
+  are wrapped under the Create rule, and the matching dictionary is handed to
+  `IOServiceGetMatchingServices`, which consumes it.
+  - `leaks --atExit` over the IOKit test found 0 leaks.
+  - 1000 IOKit queries left the process's Mach port count unchanged (14 → 14). A leaked iterator
+    would add a port per query.
+- **Crates:** `io-kit-sys` 0.5 (new, with its dependency `mach2`; both are thin declaration crates)
+  and `core-foundation` 0.10 (already in the tree via tao), as the plan suggested.
+- **`system_profiler` runs inside the read, not on a background thread.** It took 0.06–0.16 s here.
+  The read already runs on a blocking thread, so this never blocks the UI. That is simpler than a
+  separate thread plus a change channel. A 20 s timeout kills it if it hangs. Its output is drained
+  on its own thread so a large result can't stall it. It's called by absolute path
+  (`/usr/sbin/system_profiler`), so a minimal `PATH` in a bundled app doesn't matter.
+- **`ReadRequest` added to `Backend::read`** (an extension of the plan's trait). The plan needs
+  `system_profiler` to run on *Refresh now* and to follow a Settings toggle, so a read now carries
+  `{ user, system_profiler }`.
+  - *Refresh now* (tray and window) sets a flag that the next read takes.
+  - A settings save still triggers a plain re-read, so changing a threshold doesn't run
+    `system_profiler`.
+  - The other backends ignore the request.
+  - The schedule rule `profiler_due` is pure and tested: first read, every 10 min, on *Refresh
+    now*, never while turned off.
+- **Turning the setting off clears the cache**, so AirPods vanish at once, and turning it back on
+  runs `system_profiler` at the next read. If it fails, its devices are dropped until the next run,
+  and the error is logged.
+- **Merging:** by normalized address (IOKit's `aa-bb-…` and the profiler's `AA:BB:…` both become
+  `AA:BB:…`). IOKit's main level wins, and the profiler's components are added. A device without an
+  address gets the id `iokit:<product>` or `system_profiler:<name>`. `normalize_mac` moved to
+  `backends/mod.rs`, shared by Windows and macOS.
+- **Level keys:** any `device_batteryLevel<Suffix>` key. `Main` or no suffix is the device's own
+  level; any other suffix becomes a component of that name (`Left`, `Right`, `Case`). Values are
+  parsed leniently ("85%", "85 %", 85).
+- **VERIFY, partly open:** the key names `device_batteryLevelMain/Left/Right/Case` match the plan
+  and community scripts. On this Mac (macOS 26), the output has the expected
+  `SPBluetoothDataType[].device_connected` / `device_not_connected` structure, but no device with a
+  battery was connected, so the key names themselves still need a check with real AirPods or a Magic
+  device (docs/TESTING.md).
+- **Known limitation:** a `system_profiler` device can stay listed for up to 10 minutes after it
+  disconnects (until the next run or *Refresh now*). Checking that cheaply would need IOBluetooth,
+  which can trigger the Bluetooth permission prompt. The README says so.
+- **Cost:** a read without `system_profiler` took 7–9 ms in a debug build during startup. Most of
+  that is the kernel walking the registry for the match, every poll interval (120 s by default).
+  Release-build measurements come in phase 10 (PERFORMANCE.md).
+- **Setting label:** renamed from "Read AirPods and Beats levels" to "Read headphone and AirPods
+  levels" (at the user's request), since `system_profiler` reports other devices' levels too. The
+  README now says that a device without a % in the macOS Bluetooth menu can't be shown. A
+  Bluetooth keyboard connected here reported no level in either source.

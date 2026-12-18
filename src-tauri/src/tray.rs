@@ -347,7 +347,7 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<MenuHandles> 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         MENU_OPEN => windows_ui::open_main(app),
-        MENU_REFRESH => app.state::<AppState>().request_refresh(),
+        MENU_REFRESH => app.state::<AppState>().request_user_refresh(),
         MENU_PAUSE => {
             {
                 let state = app.state::<AppState>();

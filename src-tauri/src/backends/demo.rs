@@ -2,7 +2,7 @@
 //! (`--demo`). Levels are a pure function of elapsed time, so extra reads
 //! (e.g. *Refresh now*) don't speed up the drain.
 
-use super::Backend;
+use super::{Backend, ReadRequest};
 use crate::model::Device;
 use crate::monitor::{Clock, SystemClock};
 
@@ -96,7 +96,7 @@ impl Default for DemoBackend {
 }
 
 impl Backend for DemoBackend {
-    fn read(&self) -> anyhow::Result<Vec<Device>> {
+    fn read(&self, _request: &ReadRequest) -> anyhow::Result<Vec<Device>> {
         let ticks = ((self.clock.now() - self.start) / TICK_SECS)
             .floor()
             .max(0.0);
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn starts_at_the_planned_levels() {
         let (demo, _) = backend();
-        let devices = demo.read().unwrap();
+        let devices = demo.read(&ReadRequest::default()).unwrap();
         assert_eq!(
             levels(&devices),
             [
@@ -165,7 +165,7 @@ mod tests {
     fn drains_once_per_tick() {
         let (demo, time) = backend();
         *time.lock().unwrap() += TICK_SECS * 4.0;
-        let devices = demo.read().unwrap();
+        let devices = demo.read(&ReadRequest::default()).unwrap();
         assert_eq!(devices[0].battery, Some(28)); // 34 - 4 × 1.5
         assert_eq!(devices[1].battery, Some(14)); // 18 - 4 × 1
         assert_eq!(devices[2].battery, Some(71)); // 72 - 4 × 0.3 = 70.8
@@ -175,7 +175,10 @@ mod tests {
     fn partial_ticks_do_not_drain() {
         let (demo, time) = backend();
         *time.lock().unwrap() += TICK_SECS * 0.9;
-        assert_eq!(demo.read().unwrap()[1].battery, Some(18));
+        assert_eq!(
+            demo.read(&ReadRequest::default()).unwrap()[1].battery,
+            Some(18)
+        );
     }
 
     #[test]
