@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::monitor::format_time_left;
+
 /// Component ignored by [`Device::effective_battery`]: a flat earbud case doesn't
 /// switch the earbuds off, so it must not trigger alerts.
 pub const CASE_COMPONENT: &str = "Case";
@@ -106,6 +108,77 @@ pub struct Alert {
     pub minutes_left: Option<f64>,
 }
 
+impl Alert {
+    pub fn notification_title(&self) -> &'static str {
+        match self.level {
+            Level::Critical => "Battery critical",
+            Level::Low | Level::Ok => "Battery low",
+        }
+    }
+
+    /// "MX Master: 18 % — battery is getting low." or, when critical,
+    /// "MX Master: 8 % — plug it in now. It will switch off in about 12 min."
+    pub fn notification_body(&self) -> String {
+        match self.level {
+            Level::Critical => match self.minutes_left {
+                Some(minutes) => format!(
+                    "{}: {} % — plug it in now. It will switch off in {}.",
+                    self.device_name,
+                    self.battery,
+                    format_time_left(minutes)
+                ),
+                None => format!("{}: {} % — plug it in now.", self.device_name, self.battery),
+            },
+            Level::Low | Level::Ok => format!(
+                "{}: {} % — battery is getting low.",
+                self.device_name, self.battery
+            ),
+        }
+    }
+
+    /// "Charge now: MX Master".
+    pub fn card_title(&self) -> String {
+        format!("Charge now: {}", self.device_name)
+    }
+
+    /// "8 % left. It will switch off in about 12 min. Plug it in now." or, without an
+    /// estimate, "8 % left. It will switch off soon. Plug it in now."
+    pub fn card_message(&self) -> String {
+        let when = self.minutes_left.map_or_else(
+            || "soon".to_owned(),
+            |m| format!("in {}", format_time_left(m)),
+        );
+        format!(
+            "{} % left. It will switch off {when}. Plug it in now.",
+            self.battery
+        )
+    }
+}
+
+/// What an alert card shows: `get_alert`'s answer and the `alert-updated` payload.
+/// The wording is built here so it lives in one place.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertCard {
+    pub device_id: String,
+    pub level: Level,
+    pub battery: u8,
+    pub title: String,
+    pub message: String,
+}
+
+impl From<&Alert> for AlertCard {
+    fn from(alert: &Alert) -> Self {
+        Self {
+            device_id: alert.device_id.clone(),
+            level: alert.level,
+            battery: alert.battery,
+            title: alert.card_title(),
+            message: alert.card_message(),
+        }
+    }
+}
+
 /// A device as the tray and the window show it: the backend's data plus what the
 /// monitor derived from it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -149,6 +222,73 @@ pub fn sort_lowest_first(views: &mut [DeviceView]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn alert(level: Level, battery: u8, minutes_left: Option<f64>) -> Alert {
+        Alert {
+            device_id: "AA".into(),
+            device_name: "MX Master".into(),
+            level,
+            battery,
+            minutes_left,
+        }
+    }
+
+    #[test]
+    fn low_alert_wording() {
+        let a = alert(Level::Low, 18, Some(40.0));
+        assert_eq!(a.notification_title(), "Battery low");
+        assert_eq!(
+            a.notification_body(),
+            "MX Master: 18 % — battery is getting low."
+        );
+    }
+
+    #[test]
+    fn critical_alert_wording_with_estimate() {
+        let a = alert(Level::Critical, 8, Some(12.2));
+        assert_eq!(a.notification_title(), "Battery critical");
+        assert_eq!(
+            a.notification_body(),
+            "MX Master: 8 % — plug it in now. It will switch off in about 12 min."
+        );
+        assert_eq!(a.card_title(), "Charge now: MX Master");
+        assert_eq!(
+            a.card_message(),
+            "8 % left. It will switch off in about 12 min. Plug it in now."
+        );
+    }
+
+    #[test]
+    fn critical_alert_wording_without_estimate() {
+        let a = alert(Level::Critical, 8, None);
+        assert_eq!(a.notification_body(), "MX Master: 8 % — plug it in now.");
+        assert_eq!(
+            a.card_message(),
+            "8 % left. It will switch off soon. Plug it in now."
+        );
+    }
+
+    #[test]
+    fn critical_alert_wording_under_a_minute() {
+        let a = alert(Level::Critical, 1, Some(0.4));
+        assert_eq!(
+            a.card_message(),
+            "1 % left. It will switch off in less than a minute. Plug it in now."
+        );
+    }
+
+    #[test]
+    fn alert_card_carries_the_wording() {
+        let card = AlertCard::from(&alert(Level::Critical, 8, None));
+        let json = serde_json::to_value(&card).unwrap();
+        assert_eq!(json["deviceId"], "AA");
+        assert_eq!(json["level"], "critical");
+        assert_eq!(json["title"], "Charge now: MX Master");
+        assert_eq!(
+            json["message"],
+            "8 % left. It will switch off soon. Plug it in now."
+        );
+    }
 
     #[test]
     fn device_view_derives_level_and_rounds_minutes() {

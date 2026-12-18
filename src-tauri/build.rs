@@ -2,7 +2,16 @@
 /// for each (underscores become dashes), and a window can only call the commands
 /// its capability grants (see `capabilities/`). Keep in sync with
 /// `tauri::generate_handler!` in `src/lib.rs`.
-const COMMANDS: &[&str] = &["get_state", "set_settings", "refresh_now"];
+const COMMANDS: &[&str] = &[
+    // main window
+    "get_state",
+    "set_settings",
+    "refresh_now",
+    // alert cards
+    "get_alert",
+    "snooze",
+    "dismiss_alert",
+];
 
 fn main() {
     tauri_build::try_build(

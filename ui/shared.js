@@ -6,6 +6,7 @@ const tauri = window.__TAURI__;
 
 export const EVENTS = Object.freeze({
   devicesUpdated: 'devices-updated',
+  alertUpdated: 'alert-updated',
 });
 
 /**
@@ -19,6 +20,8 @@ export const EVENTS = Object.freeze({
  * @typedef {{ devices: DeviceView[], settings: Settings, error: string | null,
  *             hasRead: boolean, paused: boolean, demo: boolean,
  *             platform: string }} Snapshot
+ * @typedef {{ deviceId: string, level: Level, battery: number,
+ *             title: string, message: string }} AlertCard
  */
 
 export const api = Object.freeze({
@@ -27,11 +30,24 @@ export const api = Object.freeze({
   /** Saves settings; resolves to the settings as saved (clamped by the backend). */
   setSettings: (/** @type {Settings} */ settings) => tauri.core.invoke('set_settings', { settings }),
   refreshNow: () => tauri.core.invoke('refresh_now'),
+
+  // Alert cards: each acts on the calling card's own alert.
+  /** @returns {Promise<AlertCard | null>} */
+  getAlert: () => tauri.core.invoke('get_alert'),
+  /** Remind me in 30 min (closes the card). */
+  snooze: () => tauri.core.invoke('snooze'),
+  /** Closes the card. */
+  dismissAlert: () => tauri.core.invoke('dismiss_alert'),
 });
 
 /** Calls `callback(snapshot)` on every devices-updated event. Resolves to an unlisten function. */
 export function onDevicesUpdated(/** @type {(s: Snapshot) => void} */ callback) {
   return tauri.event.listen(EVENTS.devicesUpdated, (event) => callback(event.payload));
+}
+
+/** Calls `callback(card)` when this card's level or estimate changes. */
+export function onAlertUpdated(/** @type {(c: AlertCard) => void} */ callback) {
+  return tauri.event.listen(EVENTS.alertUpdated, (event) => callback(event.payload));
 }
 
 // Limits mirror settings.rs (LOW_RANGE, CRITICAL_RANGE, INTERVAL_RANGE).

@@ -3,8 +3,8 @@
 A small tray app for Linux, macOS and Windows that watches the battery level of your connected
 Bluetooth devices and warns you before one of them switches off.
 
-> **Status:** early development (phase 4 of 10). The tray and the main window work with fake
-> devices (`--demo`); real Bluetooth backends and alert popups are still to come.
+> **Status:** early development (phase 5 of 10). Tray, main window, notifications and alert cards
+> work with fake devices (`--demo`); real Bluetooth backends are still to come.
 
 ## Run it
 
@@ -26,6 +26,14 @@ Left-click it (or choose **Open window** from its menu) to open the main window,
 devices lowest first and holds the settings. Closing the window frees it completely; the app keeps
 running in the tray. Right-click the icon for the device list, **Open window**, **Refresh now**,
 **Pause alerts for 1 h** and **Quit**.
+
+When a device gets low you get one system notification; when it gets critical you also get a small
+card in the corner of the screen (top-right on macOS, bottom-right elsewhere) with **Remind me in
+30 min** and **Dismiss**. The card never takes keyboard focus and closes itself once the device is
+charging. Both can be turned off in Settings. Under `cargo run` on macOS, notifications appear as
+coming from Terminal; a bundled app shows its own name.
+
+Manual test checklist: [docs/TESTING.md](docs/TESTING.md).
 
 Settings are saved as JSON in the OS config folder (`com.plugmemaybe.app/settings.json`).
 

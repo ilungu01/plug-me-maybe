@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "alert-cards",
+  "description": "Alert cards: read their own alert, snooze or dismiss it, and receive alert-updated. Nothing else.",
+  "windows": ["alert-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-alert",
+    "allow-snooze",
+    "allow-dismiss-alert"
+  ]
+}

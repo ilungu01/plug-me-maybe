@@ -128,3 +128,49 @@ This log records where the implementation differs from PLAN.md or fills in a det
   The edits are computed against the text each item actually shows (`line_ops`, unit-tested), so
   no-op updates make no calls and a failed edit corrects itself on the next refresh. Icon and
   tooltip updates were already safe; `set_icon` only swaps the button image.
+
+## Phase 5: alerts
+
+- **Cards never take focus.** They are built with `focused(false)`, `focusable(false)` and
+  `accept_first_mouse(true)`:
+  - macOS: the window can't become key or main, and the first click on a button acts at once.
+  - Windows: `WS_EX_NOACTIVATE`, shown with `SW_SHOWNOACTIVATE`.
+  - Linux: `accept_focus(false)`.
+
+  This also means the card's buttons aren't reachable from the keyboard. That's deliberate,
+  since the card must not take keyboard focus. The notification carries the same message.
+- **The backend closes a card when its device recovers,** instead of sending `alert-resolved` for
+  the card to close itself (§6). It needs no extra permission, and it works even if the page is
+  stuck. "Recovered" means re-armed past critical + 5 % (see phase 2).
+- **Open cards stay current:** each pass updates the card's % and estimate and sends
+  `alert-updated` to that card only. Otherwise a card would still say "8 % left" at 3 %. The card
+  of a device that disconnects keeps its last text, since it may have just switched off.
+- **Card commands act on the calling window only.** `get_alert`, `snooze` and `dismiss_alert`
+  take no device id; they look up the card by the caller's window label. A card can't touch
+  another device, and `snooze` has a fixed 30 minutes, so a card can't snooze for days.
+  `snooze`/`dismiss_alert` are async, so the window is closed from outside its own IPC callback.
+- **Cleanup on `WindowEvent::Destroyed`:** however a card goes away (a button, recovery, the OS),
+  the `Destroyed` handler removes it from `State::cards` and re-stacks the rest.
+- **Layout:** the cards are 380×136 logical px, 16 px from the work-area edge, with a 10 px gap.
+  Positions are computed in physical pixels from `primary_monitor().work_area()` and its scale
+  factor (the **VERIFY**: `work_area` is physical), and set with `set_position` while the card is
+  still hidden. Stacks that would run off the screen are clamped to it. On **Wayland** the
+  compositor decides where windows go, so the cards may not land in the corner there (X11 is
+  fine).
+- **The card window is square and dark,** with no transparency. Rounded corners would need a
+  transparent window, which on macOS needs Tauri's `macos-private-api` feature, and that isn't
+  allowed in the App Store.
+- **Notification permission:** on desktop, the plugin always reports `Granted`; the OS controls
+  notifications in its own settings. The app checks once per run, requests if the answer is
+  "prompt", and remembers a denial for the rest of the run, so it never asks in a loop. It
+  doesn't persist this between runs, because there's nothing on desktop to persist.
+- **Under `cargo run` on macOS, notifications come from Terminal.** The plugin uses
+  `com.apple.Terminal` in dev builds; only a bundled app gets its own identity. This is noted in
+  `docs/TESTING.md`.
+- **Wording** (in `model.rs`, unit-tested):
+  - Low: "Battery low" / "MX Master: 18 % — battery is getting low."
+  - Critical notification: "Battery critical" / "MX Master: 8 % — plug it in now. It will switch
+    off in about 12 min."
+  - Card: "Charge now: MX Master" / "8 % left. It will switch off in about 12 min. Plug it in
+    now." Without an estimate, the card says "It will switch off soon."
+- **The phase 3 stderr alert lines are gone.** Notifications replace them.

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Charge now</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="alert.js"></script>
+  </head>
+  <body class="alert-page">
+    <article id="card" class="card level-critical" aria-labelledby="card-title" aria-describedby="card-message">
+      <div class="card-accent" aria-hidden="true"></div>
+      <svg class="card-glyph" viewBox="0 0 32 18" aria-hidden="true">
+        <rect class="glyph-body" x="1" y="1" width="26" height="16" rx="3.5" />
+        <rect class="glyph-nub" x="28" y="5.5" width="3" height="7" rx="1.2" />
+        <rect id="glyph-fill" class="glyph-fill" x="3.5" y="3.5" width="0" height="11" rx="1.5" />
+      </svg>
+      <div class="card-text">
+        <h1 id="card-title" class="card-title">Charge now</h1>
+        <p id="card-message" class="card-message"></p>
+      </div>
+      <div class="card-actions">
+        <button id="snooze" type="button" class="card-button">Remind me in 30 min</button>
+        <button id="dismiss" type="button" class="card-button card-button-primary">Dismiss</button>
+      </div>
+    </article>
+  </body>
+</html>

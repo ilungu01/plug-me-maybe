@@ -93,10 +93,14 @@ pub fn run() {
     }
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_settings,
             commands::refresh_now,
+            commands::get_alert,
+            commands::snooze,
+            commands::dismiss_alert,
         ])
         .setup(move |app| setup(app, &args))
         .build(tauri::generate_context!())

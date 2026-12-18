@@ -1,0 +1,49 @@
+# Manual test checklist
+
+Automated tests (`cargo test`) cover the alert rules, the estimator, settings, parsers, the tray
+model and the card layout. This list covers what needs eyes and hands. Run it with
+`cargo run -- --demo`. Demo time runs 60× faster: 30 min of snooze is 30 s, and 1 h of pause is
+1 min.
+
+**macOS and `cargo run`:** notifications come from **Terminal**, not from Plug Me Maybe. Only a
+bundled `.app` has its own notification identity. If none appear, allow notifications for
+Terminal in System Settings → Notifications.
+
+## Tray
+- [ ] A battery icon appears in the tray (the menu bar on macOS) and there is no Dock icon.
+- [ ] Within seconds it turns amber, then red, following the lowest demo device.
+- [ ] Hovering shows every device with its %.
+- [ ] Right-click opens the menu: device lines, *Open window*, *Refresh now*,
+      *Pause alerts for 1 h*, *Quit*.
+- [ ] The menu **stays open** while levels change, and its numbers update live.
+- [ ] *Pause alerts for 1 h* gets a checkmark, and the tooltip says "Alerts paused". Clicking it
+      again resumes.
+
+## Main window
+- [ ] Left-click on the icon (or *Open window*) opens the window. A second click brings the same
+      window to the front.
+- [ ] Devices are listed lowest first. Each has a colored bar and %, and the earbuds show
+      "Left · Right · Case" plus "≈ N min left" once an estimate exists.
+- [ ] Changing *Low battery warning at* to 40 % recolors the devices right away.
+- [ ] Setting *Critical* at or above *Low* shows an inline error and saves nothing.
+- [ ] Settings survive a restart.
+- [ ] Closing the window keeps the app in the tray, and the window's webview process goes away.
+
+## Alerts
+- [ ] At the low threshold: one notification, "Battery low — Mouse: 18 % — battery is getting
+      low." It isn't repeated on the next ticks.
+- [ ] At the critical threshold: a notification **and** a dark card in the top-right (macOS) or
+      bottom-right (Windows/Linux) corner of the screen.
+- [ ] The card does **not** take keyboard focus: keep typing in another app while it appears.
+- [ ] A second critical device stacks a second card next to the first, with a small gap.
+- [ ] The card's % and "switch off in about N min" update as the device keeps draining.
+- [ ] *Dismiss* closes the card, and the other cards move to close the gap.
+- [ ] *Remind me in 30 min* closes the card. It comes back about 30 s later (demo time), still
+      at critical.
+- [ ] When a demo device runs empty and "recharges", its card closes by itself.
+- [ ] With *System notifications* off, no notifications appear. With *On-screen popup* off, no
+      cards appear.
+- [ ] *Pause alerts for 1 h*: no notifications or cards until the pause ends.
+
+## Lifecycle
+- [ ] *Quit* from the tray ends the process.

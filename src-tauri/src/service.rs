@@ -1,5 +1,5 @@
-//! The core loop: backend → monitor → tray (and, from later phases, the window,
-//! notifications and alert cards).
+//! The core loop: backend → monitor → tray, main window, notifications and alert
+//! cards.
 //!
 //! One async task waits on whichever comes first: the poll timer, a *Refresh now*
 //! request, or a change event from the backend. Each wake-up reads the devices on a
@@ -15,10 +15,12 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 use crate::backends::Backend;
-use crate::model::{self, Device, DeviceView};
+use tauri_plugin_notification::{NotificationExt, PermissionState};
+
+use crate::model::{self, Alert, AlertCard, Device, DeviceView, Level};
 use crate::monitor::{Monitor, Update};
 use crate::settings::Settings;
-use crate::{commands, tray};
+use crate::{commands, tray, windows_ui};
 
 /// Poll interval in demo mode (one demo drain step).
 pub const DEMO_INTERVAL: Duration = Duration::from_secs(3);
@@ -40,6 +42,19 @@ pub struct State {
     pub interval_override: Option<Duration>,
     /// Running with `--demo`.
     pub demo: bool,
+    /// Open alert cards, oldest first (they stack in this order).
+    pub cards: Vec<Card>,
+    /// Whether the OS lets us notify. `None` until the first notification asks.
+    /// Asked once per run; a denial is remembered and never re-asked.
+    pub notifications_allowed: Option<bool>,
+}
+
+/// An open alert card and the alert it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    /// Window label, `alert-<sanitized device id>`.
+    pub label: String,
+    pub alert: Alert,
 }
 
 /// What the main window shows: `get_state`'s answer and the `devices-updated` payload.
@@ -67,7 +82,37 @@ impl State {
             has_read: false,
             interval_override: None,
             demo: false,
+            cards: Vec::new(),
+            notifications_allowed: None,
         }
+    }
+
+    pub fn card(&self, label: &str) -> Option<&Card> {
+        self.cards.iter().find(|card| card.label == label)
+    }
+
+    /// Brings open cards up to date with the latest levels and estimates. Returns
+    /// the cards whose text changed, for an `alert-updated` push.
+    pub fn refresh_cards(&mut self) -> Vec<(String, AlertCard)> {
+        let mut changed = Vec::new();
+        for card in &mut self.cards {
+            let Some(view) = self
+                .devices
+                .iter()
+                .find(|v| v.device.id == card.alert.device_id)
+            else {
+                continue; // disconnected: keep the last known text
+            };
+            let Some(battery) = view.effective else {
+                continue;
+            };
+            if (battery, view.minutes_left) != (card.alert.battery, card.alert.minutes_left) {
+                card.alert.battery = battery;
+                card.alert.minutes_left = view.minutes_left;
+                changed.push((card.label.clone(), AlertCard::from(&card.alert)));
+            }
+        }
+        changed
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -189,25 +234,69 @@ async fn tick(app: &AppHandle, backend: &Arc<dyn Backend>) {
             ))
         });
 
-    let (update, changed) = app.state::<AppState>().lock().apply(read);
+    let (update, changed, card_updates, settings) = {
+        let state = app.state::<AppState>();
+        let mut st = state.lock();
+        let (update, changed) = st.apply(read);
+        let card_updates = st.refresh_cards();
+        (update, changed, card_updates, st.settings.clone())
+    };
 
     tray::refresh(app);
     if changed {
         commands::emit_devices_updated(app);
     }
-    // Phase 5: notifications and alert cards for `update.alerts` / `update.resolved`.
-    for alert in &update.alerts {
-        eprintln!(
-            "alert: {} at {} % ({:?}){}",
-            alert.device_name,
-            alert.battery,
-            alert.level,
-            alert
-                .minutes_left
-                .map(|m| format!(", {} left", crate::monitor::format_time_left(m)))
-                .unwrap_or_default()
-        );
+    for device_id in &update.resolved {
+        windows_ui::close_alert_card(app, device_id);
     }
+    for (label, card) in card_updates {
+        commands::emit_alert_updated(app, &label, &card);
+    }
+    for alert in &update.alerts {
+        raise(app, alert, &settings);
+    }
+}
+
+/// Notification for every alert; on-screen card for critical ones. Each respects
+/// its setting.
+fn raise(app: &AppHandle, alert: &Alert, settings: &Settings) {
+    if settings.notifications && notifications_allowed(app) {
+        let shown = app
+            .notification()
+            .builder()
+            .title(alert.notification_title())
+            .body(alert.notification_body())
+            .show();
+        if let Err(e) = shown {
+            eprintln!("notifications: cannot show one: {e}");
+        }
+    }
+    if settings.popup && alert.level == Level::Critical {
+        windows_ui::show_alert_card(app, alert);
+    }
+}
+
+/// Asks the OS once per run and remembers the answer. Desktop OSes don't prompt
+/// apps (the plugin reports `Granted`); the user controls notifications in the OS
+/// settings, and our own toggle lives in Settings.
+fn notifications_allowed(app: &AppHandle) -> bool {
+    if let Some(allowed) = app.state::<AppState>().lock().notifications_allowed {
+        return allowed;
+    }
+    let notification = app.notification();
+    let allowed = match notification.permission_state() {
+        Ok(PermissionState::Granted) => true,
+        Ok(PermissionState::Prompt | PermissionState::PromptWithRationale) => matches!(
+            notification.request_permission(),
+            Ok(PermissionState::Granted)
+        ),
+        Ok(PermissionState::Denied) | Err(_) => false,
+    };
+    if !allowed {
+        eprintln!("notifications: not allowed by the OS; won't ask again this run");
+    }
+    app.state::<AppState>().lock().notifications_allowed = Some(allowed);
+    allowed
 }
 
 #[cfg(test)]
@@ -296,6 +385,63 @@ mod tests {
         assert_eq!(snap["demo"], true);
         assert_eq!(snap["platform"], std::env::consts::OS);
         assert!(snap["error"].is_null());
+    }
+
+    fn open_card(st: &mut State, battery: u8) {
+        st.cards.push(Card {
+            label: "alert-m".into(),
+            alert: Alert {
+                device_id: "m".into(),
+                device_name: "Mouse".into(),
+                level: Level::Critical,
+                battery,
+                minutes_left: None,
+            },
+        });
+    }
+
+    #[test]
+    fn open_cards_follow_the_level() {
+        let (mut st, _) = state();
+        open_card(&mut st, 8);
+        st.apply(Ok(vec![mouse(8)]));
+        assert!(st.refresh_cards().is_empty());
+
+        st.apply(Ok(vec![mouse(6)]));
+        let changed = st.refresh_cards();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, "alert-m");
+        assert_eq!(changed[0].1.battery, 6);
+        assert_eq!(
+            changed[0].1.message,
+            "6 % left. It will switch off soon. Plug it in now."
+        );
+        assert_eq!(st.card("alert-m").unwrap().alert.battery, 6);
+    }
+
+    #[test]
+    fn open_cards_pick_up_the_estimate() {
+        let (mut st, time) = state();
+        open_card(&mut st, 10);
+        for (i, level) in [10, 9, 8].into_iter().enumerate() {
+            if i > 0 {
+                *time.lock().unwrap() += 60.0;
+            }
+            st.apply(Ok(vec![mouse(level)]));
+            st.refresh_cards();
+        }
+        let card = &st.card("alert-m").unwrap().alert;
+        assert_eq!((card.battery, card.minutes_left), (8, Some(8.0)));
+    }
+
+    #[test]
+    fn cards_of_disconnected_devices_keep_their_text() {
+        let (mut st, _) = state();
+        open_card(&mut st, 8);
+        st.apply(Ok(vec![]));
+        assert!(st.refresh_cards().is_empty());
+        assert_eq!(st.card("alert-m").unwrap().alert.battery, 8);
+        assert!(st.card("alert-x").is_none());
     }
 
     #[test]
