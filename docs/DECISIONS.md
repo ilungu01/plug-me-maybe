@@ -541,3 +541,18 @@ This log records where the implementation differs from PLAN.md or fills in a det
     `%TEMP%\plug-me-maybe-hedgehog-case.log`, lines starting with `bluetooth:`.
 - **Still unverified:** like the first version, this is type-checked and linted for Windows but
   hasn't run there yet.
+
+## The dongle log: the voltage, and one line per read
+- **Why:** the first hardware log had the level at 100 % for all 93 reads (3.5 h, a freshly
+  charged NiMH cell). That fits the rated life (up to 100 h at 2.4 GHz on alkaline), but the
+  percent alone can't show the cell draining.
+- **The voltage is logged:** the protocol notes (ngenuity-linux-cli, written for the Haste 2
+  Wireless) give the battery reply's bytes 6–7 as the cell voltage in mV, low byte first. The
+  summary line now reads `level 100 %, 1308 mV`, or `no voltage in the reply` when those bytes are
+  0 or missing, since the Core may not fill them. The app still shows only the percent.
+- **The file gets one line per read:** the dongle sends many unrelated reports around each answer,
+  so logging each one took about 1.3 KB a read and filled the 1 MiB cap in about 27 h. The reports
+  now go to stderr only (`cargo run`); the file keeps the summary line, problems and plug/unplug
+  events. At about 50 bytes a read and the default 2 min interval, that's about four weeks.
+  - Each app start still begins the file afresh, so it only covers the time since the last start.
+  - Without the reports, a problem in a release build shows only its one-line description.

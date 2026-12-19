@@ -256,7 +256,7 @@ mod ffi {
         }
 
         /// Logs a Bluetooth problem when it differs from the last one; `None` clears it.
-        /// It goes to the same diagnostics file as the dongle's trace, so one file has
+        /// It goes to the same diagnostics file as the dongle's reads, so one file has
         /// the whole picture.
         fn report_bluetooth(&self, problem: Option<String>) {
             let mut last = self
@@ -325,8 +325,8 @@ mod ffi {
     const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
     /// The diagnostics file, in `%TEMP%`.
     const LOG_FILE: &str = "plug-me-maybe-hedgehog-case.log";
-    /// The diagnostics file stops growing here. A read adds about 400 bytes, so with the
-    /// default interval this lasts a few days.
+    /// The diagnostics file stops growing here. A read adds one line of about 50 bytes,
+    /// so with the default interval (2 min) this lasts about four weeks.
     const LOG_CAP: u64 = 1024 * 1024;
 
     /// The hedgehog-case flow: the HyperX dongle, looked for by USB ID on every read and
@@ -399,8 +399,10 @@ mod ffi {
                 state.log.line(&line);
             }
             let poll = state.dongle.poll(&mut hid, Instant::now());
+            // The reports go to the terminal only: the dongle sends so many that they'd
+            // fill the file in a day. The file gets the summary line below.
             for line in hid.trace.drain(..) {
-                state.log.line(&line);
+                eprintln!("hedgehog-case: {line}");
             }
             drop(hid);
             state.report(poll.problem.clone());
@@ -601,7 +603,7 @@ mod ffi {
         /// Report lengths from the collection's capabilities, report ID included.
         output_len: usize,
         input_len: usize,
-        /// Every report sent and received, for the log.
+        /// Every report sent and received, for the terminal (`cargo run`).
         trace: Vec<String>,
     }
 

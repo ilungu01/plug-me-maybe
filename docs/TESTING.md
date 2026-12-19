@@ -67,18 +67,21 @@ Terminal in System Settings → Notifications.
 - [ ] No console window ever flashes.
 
 ## Windows: the hedgehog-case flow (HyperX dongle)
-Every build logs the flow to `%TEMP%\plug-me-maybe-hedgehog-case.log` (open it with Win+R). Each
-start begins the file afresh. Under `cargo run` the same lines also appear in the terminal,
-prefixed `hedgehog-case:`.
+Every build logs the flow to `%TEMP%\plug-me-maybe-hedgehog-case.log` (open it with Win+R), one
+line per read. Each start begins the file afresh. Under `cargo run` the same lines also appear in
+the terminal, prefixed `hedgehog-case:`, along with every report sent to and received from the
+dongle.
 - [ ] Without the dongle: the log says `no dongle with USB ID 03F0:0AB5`, and the list is the same
       as before.
 - [ ] Plug in the dongle with the mouse on: the log says `dongle found` and lists a usage page
       `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears with no level.
       About 6 s later it shows a level, without another *Refresh now*.
 - [ ] The level matches NGENUITY (Legacy), if it's installed. NGENUITY may stay open.
-- [ ] The log shows `→ 52 01 …` answered by `← 53 01 01 …`, and `→ 50 02 …` answered by
-      `← 51 02 <level> …`, then `level <n> %, <v> mV` (or `no voltage in the reply` if the mouse
-      leaves bytes 6–7 at 0). A cell that drains shows the mV falling, even while the % stays.
+- [ ] The log shows `level <n> %, <v> mV` once per read (or `no voltage in the reply` if the
+      mouse leaves bytes 6–7 at 0). A cell that drains shows the mV falling, even while the %
+      stays.
+- [ ] Under `cargo run`, the terminal shows `→ 52 01 …` answered by `← 53 01 01 …`, and
+      `→ 50 02 …` answered by `← 51 02 <level> …`, before each `level` line.
 - [ ] Switch the mouse off: it disappears after *Refresh now*. Switch it on: it comes back with
       no level, then its level about 6 s later (not 40 % first).
 - [ ] Switch the mouse to Bluetooth: the dongle entry disappears. If Windows shows the mouse's
