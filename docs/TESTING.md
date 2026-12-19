@@ -82,6 +82,8 @@ dongle.
       stays.
 - [ ] Under `cargo run`, the terminal shows `→ 52 01 …` answered by `← 53 01 01 …`, and
       `→ 50 02 …` answered by `← 51 02 <level> …`, before each `level` line.
+- [ ] When a read goes wrong (e.g. `no battery reply`), the file shows that read's `→`/`←` lines
+      just before the problem line. A problem that repeats is written once, until it clears.
 - [ ] Switch the mouse off: it disappears after *Refresh now*. Switch it on: it comes back with
       no level, then its level about 6 s later (not 40 % first).
 - [ ] Switch the mouse to Bluetooth: the dongle entry disappears. If Windows shows the mouse's

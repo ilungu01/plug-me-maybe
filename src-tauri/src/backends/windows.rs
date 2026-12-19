@@ -326,7 +326,9 @@ mod ffi {
     /// The diagnostics file, in `%TEMP%`.
     const LOG_FILE: &str = "plug-me-maybe-hedgehog-case.log";
     /// The diagnostics file stops growing here. A read adds one line of about 50 bytes,
-    /// so with the default interval (2 min) this lasts about four weeks.
+    /// so with the default interval (2 min) this lasts about four weeks. A read with a
+    /// new problem also adds its reports, up to about 9 KB, which can bring that down to
+    /// one or two weeks.
     const LOG_CAP: u64 = 1024 * 1024;
 
     /// The hedgehog-case flow: the HyperX dongle, looked for by USB ID on every read and
@@ -399,10 +401,16 @@ mod ffi {
                 state.log.line(&line);
             }
             let poll = state.dongle.poll(&mut hid, Instant::now());
-            // The reports go to the terminal only: the dongle sends so many that they'd
-            // fill the file in a day. The file gets the summary line below.
+            // The reports go to the file only ahead of a new problem, to show what led to
+            // it: the dongle sends so many that logging every read's would fill the file
+            // in a day. The terminal gets them all.
+            let explain = state.is_new_problem(&poll.problem);
             for line in hid.trace.drain(..) {
-                eprintln!("hedgehog-case: {line}");
+                if explain {
+                    state.log.line(&line);
+                } else {
+                    eprintln!("hedgehog-case: {line}");
+                }
             }
             drop(hid);
             state.report(poll.problem.clone());
@@ -482,12 +490,18 @@ mod ffi {
             }
         }
 
+        /// Whether [`report`](Self::report) would log `problem`: one that differs from
+        /// the last.
+        fn is_new_problem(&self, problem: &Option<String>) -> bool {
+            problem.is_some() && *problem != self.last_problem
+        }
+
         /// Logs a problem when it differs from the last one; `None` clears it.
         fn report(&mut self, problem: Option<String>) {
-            if let Some(problem) = &problem
-                && self.last_problem.as_ref() != Some(problem)
+            if let Some(text) = &problem
+                && self.is_new_problem(&problem)
             {
-                self.log.line(problem);
+                self.log.line(text);
             }
             self.last_problem = problem;
         }

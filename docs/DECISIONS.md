@@ -555,4 +555,10 @@ This log records where the implementation differs from PLAN.md or fills in a det
   now go to stderr only (`cargo run`); the file keeps the summary line, problems and plug/unplug
   events. At about 50 bytes a read and the default 2 min interval, that's about four weeks.
   - Each app start still begins the file afresh, so it only covers the time since the last start.
-  - Without the reports, a problem in a release build shows only its one-line description.
+  - **A read with a new problem writes its reports to the file too**, just before the problem
+    line, so a release build's log shows what led to it (e.g. the `FF 01`/`45 02` flood that
+    crowded out a battery reply). It's tied to the problem line's own rule: once per problem,
+    until it changes or clears, so a problem that lasts is written once, not every read.
+  - It costs room: a failing read writes up to about 130 report lines (about 9 KB). In the first
+    log 2 reads of 93 failed, which would be about 15 a day. At that rate the file lasts about one
+    to two weeks instead of four.
