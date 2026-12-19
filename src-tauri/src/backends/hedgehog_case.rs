@@ -10,7 +10,10 @@
 //!   `FF00`). Its reports are numbered, and the report ID is the command byte.
 //! - **Link:** write `52 01`, zero-padded to the output report length. The reply
 //!   `53 01 xx` has `xx != 0` while the mouse is on and linked.
-//! - **Battery:** write `50 02`. The reply is `51 02 <level %> <charge status> …`.
+//! - **Battery:** write `50 02`. The reply is `51 02 <level %> <charge status> …`, and
+//!   bytes 6–7 carry the cell voltage in mV, low byte first. That layout was documented
+//!   for the Haste 2 Wireless; the Core may leave the voltage at 0. The voltage is only
+//!   logged, so a log can show how the mouse turns voltage into percent.
 //! - Other reports in between (`FF` acks, `44`/`45`/`FB` after a reconnect) are skipped.
 //! - For 2–5 s after power-on the mouse reports 40 % instead of its real level. A level
 //!   is trusted only [`SETTLE`] after the link was first seen, and the caller is told
@@ -99,11 +102,26 @@ pub fn parse_link(report: &[u8]) -> Option<bool> {
     reply(report, LINK_QUERY).map(|r| r[2] != 0)
 }
 
-/// `51 02 <level>`: the level in percent. Above 100 isn't a level.
-pub fn parse_battery(report: &[u8]) -> Option<u8> {
-    reply(report, BATTERY_QUERY)
-        .map(|r| r[2])
-        .filter(|&level| level <= 100)
+/// What a battery reply says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    /// In percent.
+    pub level: u8,
+    /// The cell voltage; `None` when the reply is too short for it or says 0.
+    pub millivolts: Option<u16>,
+}
+
+/// `51 02 <level> <status> <°C> <°C> <mV low> <mV high>`: the level in percent and the
+/// voltage. Above 100 isn't a level.
+pub fn parse_battery(report: &[u8]) -> Option<Battery> {
+    let r = reply(report, BATTERY_QUERY)?;
+    (r[2] <= 100).then(|| Battery {
+        level: r[2],
+        millivolts: r
+            .get(6..8)
+            .map(|mv| u16::from_le_bytes([mv[0], mv[1]]))
+            .filter(|&mv| mv != 0),
+    })
 }
 
 /// The device as it is shown.
@@ -156,6 +174,8 @@ pub struct Poll {
     pub device: Option<Device>,
     /// While the level settles: when to read again.
     pub read_again_at: Option<Instant>,
+    /// The cell voltage the battery reply carried, for the log.
+    pub millivolts: Option<u16>,
     /// Something to log: an I/O error or a reply that never came.
     pub problem: Option<String>,
 }
@@ -199,6 +219,7 @@ impl Dongle {
             return Poll {
                 device: None,
                 read_again_at: None,
+                millivolts: None,
                 problem,
             };
         }
@@ -208,12 +229,13 @@ impl Dongle {
             return Poll {
                 device: Some(device(None)),
                 read_again_at: Some(trusted_from),
+                millivolts: None,
                 problem,
             };
         }
 
         let battery = match query(transport, BATTERY_QUERY, parse_battery, BATTERY_ATTEMPTS) {
-            Ok(Some(level)) => Some(level),
+            Ok(Some(battery)) => Some(battery),
             Ok(None) => {
                 problem.get_or_insert_with(|| "no battery reply".to_owned());
                 None
@@ -224,8 +246,9 @@ impl Dongle {
             }
         };
         Poll {
-            device: Some(device(battery)),
+            device: Some(device(battery.map(|b| b.level))),
             read_again_at: None,
+            millivolts: battery.and_then(|b| b.millivolts),
             problem,
         }
     }
@@ -276,6 +299,8 @@ mod tests {
     const LINKED: &[u8] = &[0x53, 0x01, 0x01, 0, 0, 0, 0, 0];
     const OFF: &[u8] = &[0x53, 0x01, 0x00, 0, 0, 0, 0, 0];
     const LEVEL_70: &[u8] = &[0x51, 0x02, 70, 0, 0, 0, 0, 0];
+    /// 70 %, not charging, 25 °C, 0x051C mV.
+    const LEVEL_70_1308_MV: &[u8] = &[0x51, 0x02, 70, 0, 0x19, 0, 0x1C, 0x05, 0, 0];
     const ACK: &[u8] = &[0xFF, 0x50, 0, 0];
 
     /// A dongle whose level has settled.
@@ -313,15 +338,45 @@ mod tests {
         assert_eq!(padded(&BATTERY_QUERY, 0), None);
     }
 
+    /// The level a reply parses to.
+    fn level(report: &[u8]) -> Option<u8> {
+        parse_battery(report).map(|b| b.level)
+    }
+
     #[test]
     fn replies_are_parsed() {
         assert_eq!(parse_link(LINKED), Some(true));
         assert_eq!(parse_link(OFF), Some(false));
-        assert_eq!(parse_battery(LEVEL_70), Some(70));
-        assert_eq!(parse_battery(&[0x51, 0x02, 100]), Some(100));
-        assert_eq!(parse_battery(&[0x51, 0x02, 0]), Some(0));
+        assert_eq!(level(LEVEL_70), Some(70));
+        assert_eq!(level(&[0x51, 0x02, 100]), Some(100));
+        assert_eq!(level(&[0x51, 0x02, 0]), Some(0));
         // An unnumbered-report marker in front.
-        assert_eq!(parse_battery(&[0x00, 0x51, 0x02, 33]), Some(33));
+        assert_eq!(level(&[0x00, 0x51, 0x02, 33]), Some(33));
+    }
+
+    #[test]
+    fn the_voltage_is_read_when_the_reply_has_it() {
+        assert_eq!(
+            parse_battery(LEVEL_70_1308_MV),
+            Some(Battery {
+                level: 70,
+                millivolts: Some(1308)
+            })
+        );
+        // Counted after an unnumbered-report marker too.
+        assert_eq!(
+            parse_battery(&[0x00, 0x51, 0x02, 70, 0, 0x19, 0, 0x1C, 0x05])
+                .and_then(|b| b.millivolts),
+            Some(1308)
+        );
+        // Left at 0, or cut off before it.
+        assert_eq!(parse_battery(LEVEL_70).unwrap().millivolts, None);
+        assert_eq!(
+            parse_battery(&[0x51, 0x02, 70, 0, 0, 0, 0x1C])
+                .unwrap()
+                .millivolts,
+            None
+        );
     }
 
     #[test]
@@ -330,17 +385,21 @@ mod tests {
             assert_eq!(parse_battery(report), None, "{report:02X?}");
         }
         assert_eq!(parse_battery(&[0x51, 0x02, 101]), None);
-        assert_eq!(parse_battery(&[0x51, 0x02, 0xFF]), None);
+        assert_eq!(
+            parse_battery(&[0x51, 0x02, 0xFF, 0, 0, 0, 0x1C, 0x05]),
+            None
+        );
         assert_eq!(parse_link(LEVEL_70), None);
     }
 
     #[test]
     fn a_settled_linked_mouse_reports_its_level() {
         let now = Instant::now();
-        let mut script = Script::new(&[&[ACK, LINKED], &[ACK, &[0x44, 0x01], LEVEL_70]]);
+        let mut script = Script::new(&[&[ACK, LINKED], &[ACK, &[0x44, 0x01], LEVEL_70_1308_MV]]);
         let poll = settled(now).poll(&mut script, now);
         assert_eq!(poll.device, Some(device(Some(70))));
         assert_eq!(poll.read_again_at, None);
+        assert_eq!(poll.millivolts, Some(1308));
         assert_eq!(poll.problem, None);
         assert_eq!(script.sent, [LINK_QUERY.to_vec(), BATTERY_QUERY.to_vec()]);
         let shown = poll.device.unwrap();
@@ -423,6 +482,7 @@ mod tests {
         let mut script = Script::new(&[&[LINKED]]);
         let poll = settled(now).poll(&mut script, now);
         assert_eq!(poll.device, Some(device(None)));
+        assert_eq!(poll.millivolts, None);
         assert_eq!(poll.problem.as_deref(), Some("no battery reply"));
         assert_eq!(script.sent.len(), 1 + BATTERY_ATTEMPTS);
     }

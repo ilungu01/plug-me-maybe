@@ -409,9 +409,10 @@ mod ffi {
                 (Some(_), Some(_)) => {
                     "the mouse is linked; its level is settling, reading again soon".to_owned()
                 }
-                (Some(device), None) => match device.battery {
-                    Some(level) => format!("level {level} %"),
-                    None => "no level".to_owned(),
+                (Some(device), None) => match (device.battery, poll.millivolts) {
+                    (Some(level), Some(mv)) => format!("level {level} %, {mv} mV"),
+                    (Some(level), None) => format!("level {level} %, no voltage in the reply"),
+                    (None, _) => "no level".to_owned(),
                 },
             };
             state.log.line(&summary);

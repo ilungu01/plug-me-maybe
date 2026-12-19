@@ -77,7 +77,8 @@ prefixed `hedgehog-case:`.
       About 6 s later it shows a level, without another *Refresh now*.
 - [ ] The level matches NGENUITY (Legacy), if it's installed. NGENUITY may stay open.
 - [ ] The log shows `→ 52 01 …` answered by `← 53 01 01 …`, and `→ 50 02 …` answered by
-      `← 51 02 <level> …`, then `level <n> %`.
+      `← 51 02 <level> …`, then `level <n> %, <v> mV` (or `no voltage in the reply` if the mouse
+      leaves bytes 6–7 at 0). A cell that drains shows the mV falling, even while the % stays.
 - [ ] Switch the mouse off: it disappears after *Refresh now*. Switch it on: it comes back with
       no level, then its level about 6 s later (not 40 % first).
 - [ ] Switch the mouse to Bluetooth: the dongle entry disappears. If Windows shows the mouse's
