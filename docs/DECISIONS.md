@@ -2,6 +2,10 @@
 
 This log records where the implementation differs from PLAN.md or fills in a detail it left open.
 
+The sections up to and including "The dongle log" refer to the first plan, the battery monitor, which
+is now `docs/PLAN-v1.md`; its "§n" references point there. The "Device list, phase N" sections refer
+to the current `PLAN.md`.
+
 ## Phase 1: skeleton
 
 - **Tauri 2.13 / tauri-build 2.8, Rust ≥ 1.92.** These are the latest stable 2.x releases. Tauri 3 is
