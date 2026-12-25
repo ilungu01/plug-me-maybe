@@ -1,0 +1,343 @@
+/* The island page (index.html), always on black (PLAN §6). The base rules it shares
+   with the alert card are in styles.css. Phase 2: a plain page, with no shape or
+   animation yet. */
+
+:root {
+  /* Keep in step with src-tauri/src/island.rs (PANEL_WIDTH, PADDING). */
+  --panel-w: 420px;
+  --pad: 24px;
+  /* The notch or pill the island grows out of; main.js sets them from IslandInfo. */
+  --notch-w: 200px;
+  --notch-h: 32px;
+
+  /* The dark tokens in both system themes: the island is black, so it merges with
+     the hardware notch. */
+  color-scheme: dark;
+  --bg: #000;
+  --surface: #1f2229;
+  --text: #e8eaed;
+  --muted: #a0a7b1;
+  --border: #323741;
+  --track: #2c3038;
+  --accent: #7aa7ff;
+  --danger-bg: #3a1f1d;
+  --danger-text: #ffb4ab;
+  --low-text: #f0c050;
+  --critical-text: #ff8a80;
+  --input-border: #737a87;
+}
+
+html,
+.island-page {
+  height: 100%;
+}
+
+/* Transparent around the island: a click there closes it. */
+.island-page {
+  background: transparent;
+  overflow: hidden;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- the island ---- */
+
+/* Hangs from the top centre of the window. Collapsed, it is the notch or pill; open,
+   the panel, as tall as its content up to the window's height. */
+.island {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--notch-w);
+  height: var(--notch-h);
+  overflow: hidden;
+  background: #000;
+  color: var(--text);
+}
+
+.island.open {
+  width: var(--panel-w);
+  height: auto;
+}
+
+/* Laid out at the open width even while collapsed, so main.js can measure it. */
+.island-inner {
+  width: var(--panel-w);
+  max-height: calc(100vh - var(--pad));
+  display: flex;
+  flex-direction: column;
+}
+
+.island:not(.open) .island-inner {
+  visibility: hidden;
+}
+
+.island-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Window mode (no tray, or Linux under Wayland): the page fills a normal window. */
+.island-page.window-mode {
+  background: #000;
+}
+
+.window-mode .island,
+.window-mode .island-inner {
+  position: static;
+  transform: none;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+
+/* ---- header ---- */
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+}
+
+.status {
+  margin: 0;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ---- content ---- */
+
+.content {
+  display: block;
+  padding: 0 16px 16px;
+}
+
+h2 {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.section {
+  margin-bottom: 16px;
+}
+
+.banner {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  /* One line per problem. */
+  white-space: pre-line;
+}
+
+/* ---- devices ---- */
+
+.devices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.device {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+/* A device behind a receiver, listed right after it. */
+.device.child {
+  margin-left: 20px;
+}
+
+.device-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.device-top + .bar {
+  margin-top: 6px;
+}
+
+.name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.tag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--level-text);
+}
+
+.pct {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  background: var(--level-color);
+  transition: width 300ms ease;
+}
+
+.detail {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.empty {
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 0 0 16px;
+}
+
+/* ---- settings ---- */
+
+.settings {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+#settings {
+  display: grid;
+  gap: 10px;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.field-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.field input {
+  font: inherit;
+  width: 5.5em;
+  padding: 4px 6px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  text-align: right;
+}
+
+.field input[aria-invalid='true'] {
+  border-color: var(--critical);
+}
+
+.unit {
+  color: var(--muted);
+  width: 1em;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.form-error {
+  margin: 0;
+  color: var(--danger-text);
+}
+
+.saved {
+  margin: 0;
+  min-height: 1.4em;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill {
+    transition: none;
+  }
+}

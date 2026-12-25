@@ -614,3 +614,97 @@ to the current `PLAN.md`.
   (`usb:DE00:0002@1-2`), and the devices behind the receiver use the Linux form
   (`usb:DE00:0003@1-3/1:4082`). The webcam has a microphone too, to show a device with two kinds.
 - `monitor.rs` now cites `docs/PLAN-v1.md` §1 for the alert rules.
+
+## Device list, phase 2: the island window
+- **One state machine.** The island keeps the label `main`. The menu's *Open*, the
+  single-instance handover and the no-tray fallback call `open_main`, and a tray left-click
+  calls the new `toggle_island`. Both go through `island::Island`, a pure state machine
+  (Closed, Opening, Open, Closing) tested on every OS. Each open gets a number (its epoch),
+  so a late fallback timer or page load from an earlier island is ignored. The window glue
+  is in `windows_ui.rs`, the macOS calls in the new `island_macos.rs`.
+- **Double-clicks, a deviation.** A focus loss within 500 ms of an open is ignored, like a
+  second tray click within that time. A second click on an island that is already shown
+  gives it the focus back. On Windows, the second click of a double-click lands on the
+  taskbar and takes the focus from an island that opened quickly; without this rule, a
+  double-click would open the island and close it again.
+- **Sizes:**
+  - The panel is 420 px wide, with 24 px of transparent padding on its left, right and
+    bottom (none on top, which is flush with the screen). The plan's "~24 px of shadow
+    padding" is read as per side, so the open window is 468 px wide. `island.css` repeats
+    both values.
+  - The page asks for its header plus its content plus the bottom padding. Rust clamps
+    that between the collapsed window's height and `max_h`.
+  - `max_h`: on macOS, from the top of the screen down to the Dock, less 40 px, because
+    the island covers the menu bar; on Windows and X11, the work area's height less 40 px.
+- **`IslandInfo.notch_w` and `notch_h`** hold the shape the island grows out of: the
+  notch, or the pill when there is none. The pill is 200 px × the menu bar's height on a
+  Mac, and 200 × 32 px elsewhere. That gives the page one size to start from; `has_notch`
+  tells the two apart.
+- **Opening** first requests a user refresh (§2, rule 8), so on macOS each open may run
+  `system_profiler`, as §2's rule 2 allows.
+- **Reopening** after a close (an *Open* that arrived while the island was closing)
+  happens in a fresh main-thread task after `Destroyed`. Tauri calls window listeners
+  before it has finished with the window.
+- **If the window disappears without a `Destroyed` event,** the 800 ms fallback resets the
+  state machine, so the island can't get stuck in Closing.
+- **Pulled forward from phase 3:**
+  - The page saves a valid pending settings edit on `island-close`. Closing on focus loss
+    would otherwise lose a number typed without leaving its field.
+  - A plain *Close* button in the header. It is one of §5.1's dismissal triggers, and on
+    X11 a window manager may refuse the island the focus, which would leave Esc and focus
+    loss with nothing to act on.
+- **The plain page:**
+  - It is always black, with the dark tokens in both system themes.
+  - The summary line names the lowest low or critical device, e.g. "6 devices · Mouse is
+    critical".
+  - The USB and Bluetooth sections each appear only when they have devices or a problem.
+    Until phase 6 there is no USB source on a real OS, so "No USB devices connected" would
+    mislead. Phase 3 designs the empty states.
+  - A device behind a receiver stays in its receiver's section, whatever its own transport.
+    A problem from the demo source shows above the sections.
+  - `island.css` holds the island's rules. `styles.css` keeps the shared base and the alert
+    card, whose look is unchanged.
+- **macOS:**
+  - Transparency needs no Cargo feature or config in Tauri 2.13.1. wry 0.58.2 clears the
+    webview's background (`drawsBackground`) for any transparent webview, and
+    tauri-runtime's `macos-private-api` feature is empty. v1's phase 5 note that
+    transparency needs the private API is outdated.
+  - The window level is 27 (`NSMainMenuWindowLevel + 3`), set natively along with the
+    Spaces behaviour; tao's always-on-top isn't used.
+  - Clicks on the transparent padding go through to the app behind, because the window
+    isn't opaque. The global mouse-down monitor catches them and closes the island. On
+    Windows and X11 the padding catches the click, and the page closes the island itself.
+  - The development Mac has one 1920 × 1200 display with no notch and a 30 pt menu bar,
+    so here the island grows out of a 200 × 30 pill. The notch path is untested.
+- **Cargo:** `objc2`, `block2`, `objc2-foundation` and `objc2-app-kit` with only the
+  features used; `Cargo.lock` gains no crate. `objc2-foundation` also needs its
+  `objc2-core-foundation` feature, which defines `NSRect` and `NSEdgeInsets`; the plan's
+  list lacked it, and tao already enables it.
+- **Measured (§2).** On the development Mac (`docs/PERFORMANCE.md`):
+  - Idle, with the island never opened, the release build matches v1: a 14.4 MB physical
+    footprint (v1: 14.2 MB), 0.02 s of CPU in 5 minutes, no child processes.
+  - With the island open, the app's footprint is 22.5–23 MB. WebKit adds its GPU, Networking
+    and WebContent helper processes (about 33, 15 and 38 MB RSS).
+  - **Over budget:** 60 s after a close, the app is still 7.6 MB above idle, more than §2's
+    ~5 MB. It doesn't grow with more opens: it's what WebKit keeps in the app once it has been
+    loaded (about 2.2 MB of live allocations, 3.8 MB of freed memory in partly used pages that
+    the allocators keep, 0.9 MB of framework data). `malloc_zone_pressure_relief` returned
+    nothing, so that experiment was dropped. Getting under 5 MB would mean hosting the webview
+    in a separate process. The user accepted the 7.6 MB instead (2026-12-25).
+  - **A non-persistent data store.** With WebKit's shared default data store, the Networking
+    helper (~15 MB) kept running until the app quit. The island now gets its own
+    non-persistent store (`incognito(true)`, macOS only so far), and all of WebKit's helpers
+    exit within about a minute of a close. The page keeps nothing in the webview; settings go
+    through Rust. Windows and Linux should be measured with and without it.
+  - Opening, release build: the first open showed the island 152–162 ms after it was asked
+    for, and its content was sized at 205–215 ms. Later opens took 75–87 ms (sized at
+    97–139 ms). That answers §10's open question 4 for macOS: cold opens are fast, so no
+    keep-alive is needed.
+- **Open timings, macOS:** a debug build in demo mode showed the island 283 ms after it
+  was asked for: 122 ms to build the window, 152 ms to load the page, 8 ms to show it. Its
+  content was sized at 355 ms. The next open, with WebKit's helper processes still running,
+  took 67 ms (sized at 78 ms). The release build's numbers are in `docs/PERFORMANCE.md`.
+- **Still to VERIFY:** the Wayland detection; the menu bar height when it auto-hides (0,
+  then 24 pt); no taskbar button or Alt+Tab entry on Windows; the focus going back to the
+  previous app after a close on macOS; the island over full-screen apps and on other
+  Spaces; X11 without a compositor (the padding shows black); a Mac with a notch.

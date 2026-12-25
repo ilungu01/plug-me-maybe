@@ -4,11 +4,14 @@
 //! Windows are created on demand and destroyed on close (PLAN §2), so the process
 //! must keep running with zero windows. See [`on_run_event`].
 //!
-//! If the tray icon can't be created, the main window stands in for it, and closing
-//! that window quits: a tray app without a tray must not keep running invisibly.
+//! If the tray icon can't be created, the island opens as a normal window instead,
+//! and closing it quits: a tray app without a tray must not keep running invisibly.
 
 pub mod backends;
 mod commands;
+pub mod island;
+#[cfg(target_os = "macos")]
+mod island_macos;
 pub mod model;
 pub mod monitor;
 pub mod service;
@@ -32,6 +35,11 @@ pub const APP_NAME: &str = "Plug Me Maybe";
 
 /// Set when the tray icon couldn't be created; see the module docs.
 static NO_TRAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the app runs without a tray icon (then the island opens as a window).
+pub(crate) fn no_tray() -> bool {
+    NO_TRAY.load(Ordering::Relaxed)
+}
 
 /// How much faster the monitor's clock runs in demo mode.
 const DEMO_TIME_FACTOR: f64 = 60.0;
@@ -101,7 +109,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         // First, so a second launch hands over and exits before anything else starts.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // Runs in the first instance when another one starts: show the window.
+            // Runs in the first instance when another one starts: open the island.
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || windows_ui::open_main(&handle));
         }))
@@ -117,6 +125,7 @@ pub fn run() {
             commands::get_state,
             commands::set_settings,
             commands::refresh_now,
+            commands::island_resize,
             commands::get_alert,
             commands::snooze,
             commands::dismiss_alert,
@@ -166,7 +175,7 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
     if let Err(e) = tray::create(app.handle()) {
         eprintln!(
-            "tray: cannot create the tray icon ({e}); showing the window instead, and quitting \
+            "tray: cannot create the tray icon ({e}); opening a window instead, and quitting \
              when it closes. On Linux, install libayatana-appindicator3 (or libappindicator3)."
         );
         NO_TRAY.store(true, Ordering::Relaxed);
@@ -183,7 +192,7 @@ fn on_run_event(_app: &AppHandle, event: RunEvent) {
     if let RunEvent::ExitRequested {
         code: None, api, ..
     } = event
-        && !NO_TRAY.load(Ordering::Relaxed)
+        && !no_tray()
     {
         api.prevent_exit();
     }

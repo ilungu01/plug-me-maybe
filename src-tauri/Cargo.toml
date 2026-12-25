@@ -48,6 +48,28 @@ windows-sys = { version = "0.61", features = [
 
 # macOS backend: IOKit for HID devices. core-foundation 0.10 is already in the macOS
 # dependency tree (tao); io-kit-sys is a thin declarations crate.
+# The island (island_macos.rs): the window level, the screen and its notch, and a
+# click monitor. The objc2 crates are already in the tree (tao, wry); only the
+# features used are named, because the defaults would pull in objc2-core-video, a
+# crate the app doesn't otherwise use, and compile every framework.
 [target.'cfg(target_os = "macos")'.dependencies]
 io-kit-sys = "0.5"
 core-foundation = "0.10"
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "NSGeometry",
+  "NSProcessInfo",
+  "NSArray",
+  "NSEnumerator",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSResponder",
+  "NSWindow",
+  "NSScreen",
+  "NSEvent",
+  "block2",
+] }

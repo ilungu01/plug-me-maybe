@@ -1,5 +1,4 @@
-//! The core loop: sources → monitor → tray, main window, notifications and alert
-//! cards.
+//! The core loop: sources → monitor → tray, island, notifications and alert cards.
 //!
 //! One async task waits on whichever comes first: the poll timer, a *Refresh now*
 //! request, or a change event from a source. Each wake-up reads every source (on a
@@ -18,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::backends::{Problem, ReadRequest, Reading, Sources};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
+use crate::island::{Island, IslandInfo};
 use crate::model::{self, Alert, AlertCard, Device, DeviceView, Level};
 use crate::monitor::{Monitor, Update};
 use crate::settings::Settings;
@@ -49,6 +49,8 @@ pub struct State {
     /// Whether the OS lets us notify. `None` until the first notification asks.
     /// Asked once per run; a denial is remembered and never re-asked.
     pub notifications_allowed: Option<bool>,
+    /// The island's state machine, and what its page is told while it exists.
+    pub island: Island,
 }
 
 /// An open alert card and the alert it shows.
@@ -59,7 +61,7 @@ pub struct Card {
     pub alert: Alert,
 }
 
-/// What the main window shows: `get_state`'s answer and the `devices-updated` payload.
+/// What the island shows: `get_state`'s answer and the `devices-updated` payload.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -71,6 +73,8 @@ pub struct Snapshot {
     pub demo: bool,
     /// `std::env::consts::OS`: `linux`, `macos` or `windows`.
     pub platform: &'static str,
+    /// How the island is drawn; `None` while it doesn't exist.
+    pub island: Option<IslandInfo>,
 }
 
 impl State {
@@ -86,6 +90,7 @@ impl State {
             demo: false,
             cards: Vec::new(),
             notifications_allowed: None,
+            island: Island::default(),
         }
     }
 
@@ -126,6 +131,7 @@ impl State {
             paused: self.monitor.paused_until().is_some(),
             demo: self.demo,
             platform: std::env::consts::OS,
+            island: self.island.info,
         }
     }
 
@@ -469,6 +475,12 @@ mod tests {
             serde_json::json!([{ "source": "usb", "message": "Couldn't list USB devices" }])
         );
         assert!(snap.get("error").is_none());
+        // No island open: nothing to draw.
+        assert_eq!(snap["island"], serde_json::Value::Null);
+
+        st.island.info = Some(crate::island::IslandInfo::window());
+        let snap = serde_json::to_value(st.snapshot()).unwrap();
+        assert_eq!(snap["island"]["mode"], "window");
     }
 
     fn open_card(st: &mut State, battery: u8) {

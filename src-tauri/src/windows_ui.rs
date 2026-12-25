@@ -1,17 +1,25 @@
 //! Windows are created on demand and destroyed when closed, never hidden, so no
 //! webview stays alive in the background (PLAN §2).
 //!
-//! - The main window: one at a time, brought to the front if already open.
+//! - The island (label `main`): opened from the tray, it grows out of the top centre
+//!   of the screen and closes when the user looks away (PLAN §5.1). In window mode it
+//!   is a normal window instead. Its state machine and geometry are in `island.rs`.
 //! - Alert cards: small frameless always-on-top windows, one per critical device,
 //!   stacked in the corner of the primary screen's work area. They never take
 //!   keyboard focus.
+//!
+//! Everything here runs on the main thread: window, tray and menu events arrive there,
+//! and the rest goes through `run_on_main_thread`.
+
+use std::time::Instant;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, PhysicalRect, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Manager, PhysicalPosition, PhysicalRect, Runtime, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
+use crate::island::{self, Anchor, IslandInfo, Mode, Placement, Step};
 use crate::model::Alert;
 use crate::service::{AppState, Card};
 
@@ -29,34 +37,333 @@ const CARD_MARGIN: f64 = 16.0;
 /// from the bottom-right elsewhere.
 const CARDS_FROM_TOP: bool = cfg!(target_os = "macos");
 
-/// Opens the main window, or brings it to the front if it is already open.
-pub fn open_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return;
-    }
+// ---- the island ----
 
-    let result = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
-        .title(crate::APP_NAME)
-        .inner_size(420.0, 560.0)
-        .min_inner_size(340.0, 400.0)
-        .resizable(true)
-        .center()
-        // Shown once the page has loaded, so it doesn't flash an unstyled frame.
-        .visible(false)
-        .on_page_load(|window, payload| {
-            if payload.event() == PageLoadEvent::Finished {
+/// Opens the island, or brings it to the front if it is open: the menu's *Open*, the
+/// single-instance handover and the no-tray fallback.
+pub fn open_main(app: &AppHandle) {
+    let step = app
+        .state::<AppState>()
+        .lock()
+        .island
+        .open_main(Instant::now());
+    run(app, step, None);
+}
+
+/// A left-click on the tray icon (macOS, Windows), at `click` in physical px: opens
+/// the island, or closes it.
+pub fn toggle_island(app: &AppHandle, click: PhysicalPosition<f64>) {
+    let step = app.state::<AppState>().lock().island.toggle(Instant::now());
+    run(app, step, Some(click));
+}
+
+/// macOS: a click in another app while the island is open.
+#[cfg(target_os = "macos")]
+pub fn clicked_outside(app: &AppHandle) {
+    let step = app
+        .state::<AppState>()
+        .lock()
+        .island
+        .focus_lost(Instant::now());
+    run(app, step, None);
+}
+
+/// `island_resize`: the page wants the window `height` tall, padding included. It is
+/// clamped to the screen, and the island keeps hanging from the same point. Nothing
+/// happens in window mode.
+pub fn resize_island(app: &AppHandle, height: f64) {
+    let handle = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        let (info, anchor, line) = {
+            let state = handle.state::<AppState>();
+            let mut st = state.lock();
+            let line = st.island.sized_line(Instant::now());
+            (st.island.info, st.island.anchor, line)
+        };
+        let (Some(info), Some(anchor)) = (info, anchor) else {
+            return;
+        };
+        let Some(window) = handle.get_webview_window(MAIN_LABEL) else {
+            return;
+        };
+        place_window(
+            &window,
+            anchor,
+            island::OPEN_WIDTH,
+            info.clamp_height(height),
+        );
+        if let Some(line) = line {
+            eprintln!("{line}");
+        }
+    });
+    if let Err(e) = scheduled {
+        eprintln!("island: cannot resize: {e}");
+    }
+}
+
+/// Carries out what the state machine decided. The state lock is never held here.
+fn run(app: &AppHandle, step: Step, click: Option<PhysicalPosition<f64>>) {
+    match step {
+        Step::Nothing => {}
+        Step::Open(epoch) => open_island(app, epoch, click),
+        Step::Focus => {
+            if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+                let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-        })
-        .build();
-    if let Err(e) = result {
-        eprintln!("window: cannot open the main window: {e}");
+        }
+        Step::Close(epoch) => begin_close(app, epoch),
     }
 }
+
+fn open_island(app: &AppHandle, epoch: u64, click: Option<PhysicalPosition<f64>>) {
+    // Read the devices now, so the read overlaps the webview's cold start (PLAN §2).
+    app.state::<AppState>().request_user_refresh();
+
+    let var = |name: &str| std::env::var(name).ok();
+    let mode = island::mode_for(
+        crate::no_tray(),
+        std::env::consts::OS,
+        var("WAYLAND_DISPLAY").as_deref(),
+        var("GDK_BACKEND").as_deref(),
+    );
+    // Without a screen to hang from, it opens as a window.
+    let placement = match mode {
+        Mode::Island => place(app, click),
+        Mode::Window => None,
+    };
+    {
+        let state = app.state::<AppState>();
+        let mut st = state.lock();
+        st.island.info = Some(placement.map_or_else(IslandInfo::window, |p| p.info));
+        st.island.anchor = placement.map(|p| p.anchor);
+    }
+
+    let handle = app.clone();
+    let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
+        // tao's default title is "tao window", which screen readers and Alt+Tab show.
+        .title(crate::APP_NAME)
+        // Shown once the page has loaded, so it never flashes an empty frame.
+        .visible(false)
+        // Its own data store, gone with the window. With the shared default store,
+        // WebKit keeps its networking process (~15 MB) running until the app quits;
+        // with this one, all of WebKit's helper processes exit after a close. The page
+        // keeps nothing in the webview (settings go through Rust). Only measured on
+        // macOS so far.
+        .incognito(cfg!(target_os = "macos"))
+        .on_page_load(move |window, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                page_loaded(&handle, window, epoch);
+            }
+        });
+    let builder = match &placement {
+        Some(placement) => island_window(builder, &placement.info),
+        None => {
+            let ((w, h), (min_w, min_h)) = (island::WINDOW_SIZE, island::WINDOW_MIN_SIZE);
+            builder
+                .inner_size(w, h)
+                .min_inner_size(min_w, min_h)
+                .resizable(true)
+                .center()
+        }
+    };
+    let window = match builder.build() {
+        Ok(window) => window,
+        Err(e) => {
+            eprintln!("window: cannot open the island: {e}");
+            app.state::<AppState>().lock().island.failed(epoch);
+            return;
+        }
+    };
+    app.state::<AppState>()
+        .lock()
+        .island
+        .built(epoch, Instant::now());
+
+    if let Some(placement) = placement {
+        let (w, h) = placement.info.collapsed_size();
+        #[cfg(target_os = "macos")]
+        if let Anchor::Cocoa { screen } = placement.anchor {
+            crate::island_macos::setup(&window, island::cocoa_frame(screen, w, h));
+        }
+        #[cfg(not(target_os = "macos"))]
+        place_window(&window, placement.anchor, w, h);
+    }
+    let handle = app.clone();
+    let island_mode = placement.is_some();
+    window.on_window_event(move |event| on_island_event(&handle, island_mode, event));
+}
+
+/// The island's window: borderless, transparent, without the system shadow (the page
+/// draws its own), not in the taskbar, and built at the collapsed size.
+fn island_window<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+    info: &IslandInfo,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let (w, h) = info.collapsed_size();
+    let builder = builder
+        .inner_size(w, h)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true);
+    // Avoids a white flash before the transparent page renders.
+    #[cfg(windows)]
+    let builder = builder.no_redirection_bitmap(true).always_on_top(true);
+    #[cfg(target_os = "linux")]
+    let builder = builder.always_on_top(true);
+    // macOS gets its level from `island_macos::setup`.
+    builder
+}
+
+/// Where the island goes and what its page is told; `None` without a screen.
+#[cfg(target_os = "macos")]
+fn place(_app: &AppHandle, _click: Option<PhysicalPosition<f64>>) -> Option<Placement> {
+    crate::island_macos::placement()
+}
+
+/// Where the island goes and what its page is told: the monitor under the click or
+/// the cursor, else the primary one. On Windows and X11 these are all physical px.
+#[cfg(not(target_os = "macos"))]
+fn place(app: &AppHandle, click: Option<PhysicalPosition<f64>>) -> Option<Placement> {
+    let point = click.or_else(|| app.cursor_position().ok());
+    let monitor = point
+        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let (work_area, scale) = (*monitor.work_area(), monitor.scale_factor());
+    Some(Placement {
+        info: IslandInfo::physical(work_area, scale),
+        anchor: Anchor::Physical { work_area, scale },
+    })
+}
+
+/// Moves and sizes the island's window to `w` × `h`, hanging from its anchor.
+fn place_window(window: &WebviewWindow, anchor: Anchor, w: f64, h: f64) {
+    match anchor {
+        #[cfg(target_os = "macos")]
+        Anchor::Cocoa { screen } => {
+            crate::island_macos::set_frame(window, island::cocoa_frame(screen, w, h));
+        }
+        #[cfg(not(target_os = "macos"))]
+        Anchor::Cocoa { .. } => {}
+        Anchor::Physical { work_area, scale } => {
+            let (position, size) = island::physical_bounds(work_area, scale, w, h);
+            // Position, size, then position again: on Windows 11, tao applies Windows'
+            // suggested rectangle when the DPI changes, so neither order alone is safe.
+            let _ = window.set_position(position);
+            let _ = window.set_size(size);
+            let _ = window.set_position(position);
+        }
+    }
+}
+
+fn page_loaded(app: &AppHandle, window: WebviewWindow, epoch: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let (show, island_mode) = {
+            let state = handle.state::<AppState>();
+            let mut st = state.lock();
+            (
+                st.island.loaded(epoch, Instant::now()),
+                st.island.anchor.is_some(),
+            )
+        };
+        if !show {
+            return; // it began closing while it loaded
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+        #[cfg(target_os = "macos")]
+        if island_mode {
+            crate::island_macos::install_click_monitor(handle.clone());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = island_mode;
+        let line = handle
+            .state::<AppState>()
+            .lock()
+            .island
+            .shown_line(Instant::now());
+        if let Some(line) = line {
+            eprintln!("{line}");
+        }
+    });
+}
+
+fn on_island_event(app: &AppHandle, island_mode: bool, event: &WindowEvent) {
+    let now = Instant::now();
+    match event {
+        // In window mode it stays open when it loses the focus, like v1's window.
+        WindowEvent::Focused(false) if island_mode => {
+            let step = app.state::<AppState>().lock().island.focus_lost(now);
+            run(app, step, None);
+        }
+        // Every close goes through here: the page's own triggers call `closeWindow()`.
+        WindowEvent::CloseRequested { api, .. } => {
+            let (allow, step) = app.state::<AppState>().lock().island.close_requested(now);
+            if !allow {
+                api.prevent_close();
+            }
+            run(app, step, None);
+        }
+        WindowEvent::Destroyed => {
+            #[cfg(target_os = "macos")]
+            crate::island_macos::remove_click_monitor();
+            let step = app.state::<AppState>().lock().island.destroyed(now);
+            if step != Step::Nothing {
+                // An open asked for while it closed. Built from a fresh main-thread
+                // task, once Tauri has finished with this window and its label is free.
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || run(&app, step, None));
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Starts the close: the page saves a pending settings edit, plays its animation and
+/// closes its window. If the window is still there after [`island::CLOSE_FALLBACK`],
+/// it is destroyed.
+fn begin_close(app: &AppHandle, epoch: u64) {
+    #[cfg(target_os = "macos")]
+    crate::island_macos::remove_click_monitor();
+    crate::commands::emit_island_close(app);
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(island::CLOSE_FALLBACK).await;
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if !app.state::<AppState>().lock().island.close_overdue(epoch) {
+                return;
+            }
+            match app.get_webview_window(MAIN_LABEL) {
+                Some(window) => {
+                    eprintln!("island: the page didn't close in time; destroying its window");
+                    if let Err(e) = window.destroy() {
+                        eprintln!("window: cannot destroy the island: {e}");
+                    }
+                }
+                // Gone without a Destroyed event: don't stay stuck in Closing.
+                None => {
+                    let step = app
+                        .state::<AppState>()
+                        .lock()
+                        .island
+                        .destroyed(Instant::now());
+                    run(&app, step, None);
+                }
+            }
+        });
+    });
+}
+
+// ---- alert cards ----
 
 /// The card's window label. Labels may only contain `a-zA-Z0-9-_/:`; anything else
 /// in the device id becomes `_`.

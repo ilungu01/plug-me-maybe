@@ -9,15 +9,18 @@ use crate::service::{AppState, Snapshot};
 use crate::settings::{self, Settings};
 use crate::windows_ui::MAIN_LABEL;
 
-/// Sent to the main window with a [`Snapshot`] whenever what it shows changed.
+/// Sent to the island with a [`Snapshot`] whenever what it shows changed.
 pub const DEVICES_UPDATED: &str = "devices-updated";
+/// Sent to the island when it should close (PLAN §5.1): the page saves a pending
+/// settings edit, plays its close animation and closes its window.
+pub const ISLAND_CLOSE: &str = "island-close";
 /// Sent to one alert card with its [`AlertCard`] when its level or estimate changed.
 pub const ALERT_UPDATED: &str = "alert-updated";
 
 /// *Remind me in 30 min* on an alert card, in monitor seconds.
 pub const SNOOZE_SECS: f64 = 30.0 * 60.0;
 
-/// Everything the main window shows.
+/// Everything the island shows.
 #[tauri::command]
 pub fn get_state(state: TauriState<'_, AppState>) -> Snapshot {
     state.lock().snapshot()
@@ -49,8 +52,18 @@ pub fn refresh_now(state: TauriState<'_, AppState>) {
     state.request_user_refresh();
 }
 
-/// Pushes a fresh [`Snapshot`] to the main window, if it is open. With no window
-/// there is nothing to do, so no webview is ever woken up for nothing.
+/// The island page wants its window `height` logical px tall, padding included.
+/// Rust clamps it to the screen and keeps the island hanging from the top centre;
+/// in window mode nothing happens.
+#[tauri::command]
+pub fn island_resize(app: AppHandle, window: WebviewWindow, height: f64) {
+    if window.label() == MAIN_LABEL {
+        crate::windows_ui::resize_island(&app, height);
+    }
+}
+
+/// Pushes a fresh [`Snapshot`] to the island, if it is open. With no island there is
+/// nothing to do, so no webview is ever woken up for nothing.
 pub fn emit_devices_updated(app: &AppHandle) {
     if app.get_webview_window(MAIN_LABEL).is_none() {
         return;
@@ -58,6 +71,13 @@ pub fn emit_devices_updated(app: &AppHandle) {
     let snapshot = app.state::<AppState>().lock().snapshot();
     if let Err(e) = app.emit_to(MAIN_LABEL, DEVICES_UPDATED, snapshot) {
         eprintln!("window: cannot send {DEVICES_UPDATED}: {e}");
+    }
+}
+
+/// Asks the island's page to close (see [`ISLAND_CLOSE`]).
+pub fn emit_island_close(app: &AppHandle) {
+    if let Err(e) = app.emit_to(MAIN_LABEL, ISLAND_CLOSE, ()) {
+        eprintln!("window: cannot send {ISLAND_CLOSE}: {e}");
     }
 }
 

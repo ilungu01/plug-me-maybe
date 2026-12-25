@@ -5,64 +5,83 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Plug Me Maybe</title>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="island.css" />
     <script type="module" src="main.js"></script>
   </head>
-  <body>
-    <header class="header">
-      <div class="header-text">
-        <h1>Devices</h1>
-        <p id="status" class="status" aria-live="polite">Checking devices…</p>
+  <body class="island-page">
+    <div id="island" class="island">
+      <div class="island-inner">
+        <header id="header" class="header">
+          <h1 class="visually-hidden">Plug Me Maybe</h1>
+          <p id="status" class="status" aria-live="polite">Checking devices…</p>
+          <div class="header-actions">
+            <button id="refresh" type="button" class="button">Refresh</button>
+            <button id="close" type="button" class="button">Close</button>
+          </div>
+        </header>
+
+        <div class="island-scroll">
+          <main id="content" class="content">
+            <div id="error" class="banner" role="alert" hidden></div>
+
+            <section id="usb" class="section" aria-labelledby="usb-title" hidden>
+              <h2 id="usb-title">USB</h2>
+              <div class="banner" role="alert" hidden></div>
+              <ul class="devices" aria-labelledby="usb-title"></ul>
+            </section>
+
+            <section id="bluetooth" class="section" aria-labelledby="bluetooth-title" hidden>
+              <h2 id="bluetooth-title">Bluetooth</h2>
+              <div class="banner" role="alert" hidden></div>
+              <ul class="devices" aria-labelledby="bluetooth-title"></ul>
+            </section>
+
+            <p id="empty" class="empty" hidden>No devices found.</p>
+
+            <section class="settings" aria-labelledby="settings-title">
+              <h2 id="settings-title">Settings</h2>
+              <form id="settings" novalidate>
+                <label class="field">
+                  <span class="field-label">Low battery warning at</span>
+                  <span class="field-input">
+                    <input name="lowThreshold" type="number" inputmode="numeric" min="2" max="95" step="1" required />
+                    <span class="unit">%</span>
+                  </span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Critical warning at</span>
+                  <span class="field-input">
+                    <input name="criticalThreshold" type="number" inputmode="numeric" min="1" max="94" step="1" required />
+                    <span class="unit">%</span>
+                  </span>
+                </label>
+                <label class="field">
+                  <span class="field-label">Check every</span>
+                  <span class="field-input">
+                    <input name="intervalSecs" type="number" inputmode="numeric" min="30" max="900" step="10" required />
+                    <span class="unit">s</span>
+                  </span>
+                </label>
+                <label class="toggle">
+                  <input name="notifications" type="checkbox" />
+                  <span>System notifications</span>
+                </label>
+                <label class="toggle">
+                  <input name="popup" type="checkbox" />
+                  <span>On-screen popup when a battery is critical</span>
+                </label>
+                <label id="macos-only" class="toggle" hidden>
+                  <input name="macosSystemProfiler" type="checkbox" />
+                  <span>Read headphone and AirPods levels (slower; checked every 10 min)</span>
+                </label>
+                <p id="settings-error" class="form-error" role="alert" hidden></p>
+                <p id="settings-saved" class="saved" aria-live="polite"></p>
+              </form>
+            </section>
+          </main>
+        </div>
       </div>
-      <button id="refresh" type="button" class="button">Refresh</button>
-    </header>
-
-    <main>
-      <div id="error" class="banner" role="alert" hidden></div>
-
-      <ul id="devices" class="devices" aria-label="Devices"></ul>
-      <p id="empty" class="empty" hidden>No devices found.</p>
-
-      <section class="settings" aria-labelledby="settings-title">
-        <h2 id="settings-title">Settings</h2>
-        <form id="settings" novalidate>
-          <label class="field">
-            <span class="field-label">Low battery warning at</span>
-            <span class="field-input">
-              <input name="lowThreshold" type="number" inputmode="numeric" min="2" max="95" step="1" required />
-              <span class="unit">%</span>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field-label">Critical warning at</span>
-            <span class="field-input">
-              <input name="criticalThreshold" type="number" inputmode="numeric" min="1" max="94" step="1" required />
-              <span class="unit">%</span>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field-label">Check every</span>
-            <span class="field-input">
-              <input name="intervalSecs" type="number" inputmode="numeric" min="30" max="900" step="10" required />
-              <span class="unit">s</span>
-            </span>
-          </label>
-          <label class="toggle">
-            <input name="notifications" type="checkbox" />
-            <span>System notifications</span>
-          </label>
-          <label class="toggle">
-            <input name="popup" type="checkbox" />
-            <span>On-screen popup when a battery is critical</span>
-          </label>
-          <label id="macos-only" class="toggle" hidden>
-            <input name="macosSystemProfiler" type="checkbox" />
-            <span>Read headphone and AirPods levels (slower; checked every 10 min)</span>
-          </label>
-          <p id="settings-error" class="form-error" role="alert" hidden></p>
-          <p id="settings-saved" class="saved" aria-live="polite"></p>
-        </form>
-      </section>
-    </main>
+    </div>
 
     <template id="device-row">
       <li class="device">

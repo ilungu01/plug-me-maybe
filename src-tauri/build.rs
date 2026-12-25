@@ -3,10 +3,11 @@
 /// its capability grants (see `capabilities/`). Keep in sync with
 /// `tauri::generate_handler!` in `src/lib.rs`.
 const COMMANDS: &[&str] = &[
-    // main window
+    // the island (the main window)
     "get_state",
     "set_settings",
     "refresh_now",
+    "island_resize",
     // alert cards
     "get_alert",
     "snooze",

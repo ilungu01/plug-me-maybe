@@ -6,6 +6,7 @@ const tauri = window.__TAURI__;
 
 export const EVENTS = Object.freeze({
   devicesUpdated: 'devices-updated',
+  islandClose: 'island-close',
   alertUpdated: 'alert-updated',
 });
 
@@ -22,9 +23,11 @@ export const EVENTS = Object.freeze({
  * @typedef {{ source: 'usb' | 'bluetooth' | 'demo', message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
  *             notifications: boolean, popup: boolean, macosSystemProfiler: boolean }} Settings
+ * @typedef {{ mode: 'island' | 'window', hasNotch: boolean, notchW: number, notchH: number,
+ *             menubarH: number, maxH: number }} IslandInfo
  * @typedef {{ devices: DeviceView[], settings: Settings, problems: Problem[],
  *             hasRead: boolean, paused: boolean, demo: boolean,
- *             platform: string }} Snapshot
+ *             platform: string, island: IslandInfo | null }} Snapshot
  * @typedef {{ deviceId: string, level: Level, battery: number,
  *             title: string, message: string }} AlertCard
  */
@@ -35,7 +38,11 @@ export const api = Object.freeze({
   /** Saves settings; resolves to the settings as saved (clamped by the backend). */
   setSettings: (/** @type {Settings} */ settings) => tauri.core.invoke('set_settings', { settings }),
   refreshNow: () => tauri.core.invoke('refresh_now'),
-  /** Closes the calling window (the app keeps running in the tray). */
+  /** Asks for an island window `height` logical px tall, padding included. Rust clamps
+   * it to the screen and keeps the top centre in place; window mode ignores it. */
+  islandResize: (/** @type {number} */ height) => tauri.core.invoke('island_resize', { height }),
+  /** Closes the calling window (the app keeps running in the tray). For the island this
+   * starts its close: Rust answers with island-close. */
   closeWindow: () => tauri.window.getCurrentWindow().close(),
 
   // Alert cards: each acts on the calling card's own alert.
@@ -50,6 +57,11 @@ export const api = Object.freeze({
 /** Calls `callback(snapshot)` on every devices-updated event. Resolves to an unlisten function. */
 export function onDevicesUpdated(/** @type {(s: Snapshot) => void} */ callback) {
   return tauri.event.listen(EVENTS.devicesUpdated, (event) => callback(event.payload));
+}
+
+/** Calls `callback()` when the island should close: save, animate, then `api.closeWindow()`. */
+export function onIslandClose(/** @type {() => void} */ callback) {
+  return tauri.event.listen(EVENTS.islandClose, () => callback());
 }
 
 /** Calls `callback(card)` when this card's level or estimate changes. */
@@ -150,4 +162,50 @@ export function kindsText(/** @type {DeviceView} */ device) {
 /** "Low", "Normal", … for a level reported only as a word. */
 export function coarseLabel(/** @type {Coarse} */ coarse) {
   return coarse.charAt(0).toUpperCase() + coarse.slice(1);
+}
+
+/** The header's one-line summary, e.g. "7 devices · Travel Mouse is low · demo mode". It
+ * names the lowest low or critical device, which may be further down the list. */
+export function summaryText(/** @type {Snapshot} */ s) {
+  if (!s.hasRead) return 'Checking devices…';
+  if (s.devices.length === 0 && s.problems.length > 0) return 'Couldn’t read devices';
+  const parts = [s.devices.length === 1 ? '1 device' : `${s.devices.length} devices`];
+  const urgent = mostUrgent(s.devices);
+  if (urgent) parts.push(`${urgent.name} is ${urgent.level === 'critical' ? 'critical' : 'low'}`);
+  if (s.paused) parts.push('alerts paused');
+  if (s.demo) parts.push('demo mode');
+  return parts.join(' · ');
+}
+
+/** The low or critical device with the lowest battery; the first one on a tie. */
+function mostUrgent(/** @type {DeviceView[]} */ devices) {
+  /** @type {DeviceView | null} */
+  let lowest = null;
+  for (const device of devices) {
+    if (device.level !== 'low' && device.level !== 'critical') continue;
+    if (lowest === null || (device.effective ?? 100) < (lowest.effective ?? 100)) lowest = device;
+  }
+  return lowest;
+}
+
+/** Splits the devices, already in display order, into the USB and Bluetooth sections. A
+ * device behind a receiver stays with its receiver, whatever its own transport. */
+export function sections(/** @type {DeviceView[]} */ devices) {
+  /** @type {Record<Transport, DeviceView[]>} */
+  const out = { usb: [], bluetooth: [] };
+  /** @type {Transport} */
+  let current = 'usb';
+  for (const device of devices) {
+    if (device.depth === 0) current = device.transport;
+    (out[current] ?? out.bluetooth).push(device);
+  }
+  return out;
+}
+
+/** Whether the saved settings already hold every value of `edited`. */
+export function sameSettings(/** @type {Settings} */ edited, /** @type {Settings} */ saved) {
+  return Object.keys(edited).every(
+    (key) =>
+      edited[/** @type {keyof Settings} */ (key)] === saved[/** @type {keyof Settings} */ (key)],
+  );
 }

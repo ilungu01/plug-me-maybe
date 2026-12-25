@@ -212,16 +212,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&handles.menu)
         .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
-        // Left-click opens the window. Linux tray hosts don't report clicks, so the
-        // menu has *Open window* too.
+        // Left-click opens or closes the island. Linux tray hosts don't report clicks,
+        // so the menu has *Open window* too.
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                position,
                 ..
             } = event
             {
-                windows_ui::open_main(tray.app_handle());
+                windows_ui::toggle_island(tray.app_handle(), position);
             }
         })
         .build(app)?;
