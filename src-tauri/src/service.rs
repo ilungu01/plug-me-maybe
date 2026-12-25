@@ -215,9 +215,11 @@ impl AppState {
 
     /// What the next read should know.
     fn read_request(&self) -> ReadRequest {
+        let settings = &self.lock().settings;
         ReadRequest {
             user: self.user_refresh.swap(false, Ordering::Relaxed),
-            system_profiler: self.lock().settings.macos_system_profiler,
+            system_profiler: settings.macos_system_profiler,
+            show_built_in: settings.show_built_in,
         }
     }
 }

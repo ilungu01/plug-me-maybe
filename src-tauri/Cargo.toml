@@ -22,6 +22,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
+# USB devices on every OS: listing and plug/unplug events. Pure Rust, and every crate
+# it needs is already in the dependency tree. Pinned to 0.2: 0.3 may change the API.
+nusb = "0.2.10"
+# `Stream`, to poll nusb's plug/unplug watch on its own thread. Already in the tree.
+futures-core = "0.3"
 
 # Linux backend: BlueZ over D-Bus. Both crates are already in the Linux dependency
 # tree (zbus 5 via tauri-plugin-notification).

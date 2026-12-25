@@ -4,6 +4,10 @@
 //! its dongle, so the hedgehog-case source (`usb/hedgehog.rs`) asks the plugged-in
 //! dongle with two read-only queries.
 //!
+//! Every OS has two sources: USB devices ([`usb`], the same code everywhere) and
+//! Bluetooth devices (one backend per OS). [`kind`] has the tables that say what a
+//! device is.
+//!
 //! [`Sources`] reads every source of the run in parallel and merges what they found
 //! ([`merge`]). A source that fails reports a problem and keeps whatever devices it
 //! still has; the other sources are unaffected (PLAN §3.2).
@@ -15,6 +19,7 @@ pub mod demo;
 pub mod hedgehog_case;
 #[cfg(target_os = "macos")]
 mod iokit;
+pub mod kind;
 pub mod linux;
 pub mod macos;
 pub mod merge;
@@ -38,6 +43,8 @@ pub struct ReadRequest {
     pub user: bool,
     /// macOS: whether `system_profiler` may run (Settings).
     pub system_profiler: bool,
+    /// Whether built-in devices are listed too (Settings).
+    pub show_built_in: bool,
 }
 
 impl Default for ReadRequest {
@@ -46,6 +53,7 @@ impl Default for ReadRequest {
         Self {
             user: false,
             system_profiler: true,
+            show_built_in: false,
         }
     }
 }
@@ -161,8 +169,17 @@ impl Sources {
         Self::new(vec![(SourceKind::Demo, Arc::new(demo::DemoBackend::new()))])
     }
 
+    /// What the sources read, each kind once, in source order (two sources may read
+    /// the same kind: on Windows, the hedgehog-case source is a USB source too).
     pub fn kinds(&self) -> impl Iterator<Item = SourceKind> + '_ {
-        self.list.iter().map(|(kind, _)| *kind)
+        let mut seen = Vec::new();
+        self.list.iter().map(|&(kind, _)| kind).filter(move |kind| {
+            let first = !seen.contains(kind);
+            if first {
+                seen.push(*kind);
+            }
+            first
+        })
     }
 
     /// Reads every source, each on its own thread, and merges the results. A reading
@@ -226,8 +243,8 @@ impl Sources {
     }
 }
 
-/// The sources for the OS this build runs on: the Bluetooth backend, and on Windows
-/// the hedgehog-case source, registered as USB (PLAN §3.2).
+/// The sources for the OS this build runs on: USB devices, the Bluetooth backend, and
+/// on Windows the hedgehog-case source, registered as USB too (PLAN §3.2).
 pub fn platform() -> Sources {
     #[cfg(target_os = "linux")]
     let bluetooth: Arc<dyn Backend> = Arc::new(linux::BluezBackend::new());
@@ -241,11 +258,19 @@ pub fn platform() -> Sources {
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let bluetooth: Arc<dyn Backend> = Arc::new(Unsupported);
 
-    // The HyperX mouse on its own, so a failing Bluetooth read can't hide it.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    let usb: Arc<dyn Backend> = Arc::new(usb::list::UsbSource::start());
+
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    let usb: Arc<dyn Backend> = Arc::new(Unsupported);
+
+    // The HyperX mouse on its own, so a failing USB listing can't hide it. It shows
+    // under its dongle, which the USB source lists.
     #[cfg(windows)]
     let hedgehog_case: Arc<dyn Backend> = Arc::new(usb::hedgehog::HedgehogCase::new());
 
     Sources::new(Vec::from([
+        (SourceKind::Usb, usb),
         #[cfg(windows)]
         (SourceKind::Usb, hedgehog_case),
         (SourceKind::Bluetooth, bluetooth),
@@ -444,6 +469,21 @@ mod tests {
         let kinds: Vec<_> = reading.problems.iter().map(|p| p.source).collect();
         assert_eq!(kinds, [SourceKind::Usb, SourceKind::Bluetooth]);
         assert!(reading.devices.is_empty());
+    }
+
+    #[test]
+    fn each_kind_is_named_once() {
+        let fake = || Arc::new(Fake::new(SourceRead::default()));
+        let sources = Sources::new(vec![
+            (SourceKind::Usb, fake()),
+            (SourceKind::Usb, fake()),
+            (SourceKind::Bluetooth, fake()),
+        ]);
+        let kinds: Vec<_> = sources.kinds().collect();
+        assert_eq!(kinds, [SourceKind::Usb, SourceKind::Bluetooth]);
+        // So a failed reading shows its message once per section.
+        let reading = Reading::failed(&sources, "stopped");
+        assert_eq!(reading.problems.len(), 2);
     }
 
     #[test]

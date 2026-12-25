@@ -1,5 +1,6 @@
 //! IOKit helpers (macOS): every IORegistry service with a given property, whatever
-//! its class, with the properties the sources read from it or its parents.
+//! its class, with the properties the sources read from it or its parents; and one
+//! USB device's own name and port type.
 
 use std::ffi::c_void;
 
@@ -9,10 +10,11 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use io_kit_sys::keys::kIOServicePlane;
 use io_kit_sys::ret::kIOReturnSuccess;
-use io_kit_sys::types::{io_iterator_t, io_object_t};
+use io_kit_sys::types::{io_iterator_t, io_object_t, io_registry_entry_t};
 use io_kit_sys::{
     IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty,
-    IORegistryEntrySearchCFProperty, IOServiceGetMatchingServices, kIORegistryIterateParents,
+    IORegistryEntryGetParentEntry, IORegistryEntryIDMatching, IORegistryEntrySearchCFProperty,
+    IOServiceGetMatchingService, IOServiceGetMatchingServices, kIORegistryIterateParents,
     kIORegistryIterateRecursively,
 };
 
@@ -73,6 +75,51 @@ pub fn services_with(property: &str) -> anyhow::Result<Vec<IoService>> {
     Ok(services)
 }
 
+/// What the IORegistry says about one USB device, from the device and its port only:
+/// unlike nusb's reads, never inherited from the hub above it.
+pub struct UsbEntry {
+    /// The device's own product string.
+    pub product: Option<String>,
+    /// The type of the port it is plugged into: `port-status & 0xF` of that port, or
+    /// else the device's own `USBPortType`.
+    pub port_type: Option<i64>,
+}
+
+/// The USB device with this registry entry ID (nusb's `registry_entry_id`), if it is
+/// still there.
+pub fn usb_entry(registry_id: u64) -> Option<UsbEntry> {
+    // SAFETY: plain value in; a +1 dictionary or null out.
+    let matching = unsafe { IORegistryEntryIDMatching(registry_id) };
+    if matching.is_null() {
+        return None;
+    }
+    // SAFETY: a valid dictionary, which the call consumes; 0 when nothing matches.
+    let device = unsafe { IOServiceGetMatchingService(MAIN_PORT_DEFAULT, matching) };
+    if device == 0 {
+        return None;
+    }
+    let device = IoObject(device);
+    let product = property_of(&device, "kUSBProductString")
+        .or_else(|| property_of(&device, "USB Product Name"))
+        .and_then(string);
+    let port_status = parent_of(&device)
+        .and_then(|port| property_of(&port, "port-status"))
+        .and_then(number);
+    let port_type = port_status
+        .map(|status| status & 0xF)
+        .or_else(|| property_of(&device, "USBPortType").and_then(number));
+    Some(UsbEntry { product, port_type })
+}
+
+/// The entry's first parent in the service plane: for a USB device, its port.
+fn parent_of(entry: &IoObject) -> Option<IoObject> {
+    let mut parent: io_registry_entry_t = 0;
+    // SAFETY: valid entry, plane name and out-param; on success the parent is ours to
+    // release.
+    let result = unsafe { IORegistryEntryGetParentEntry(entry.0, kIOServicePlane, &mut parent) };
+    (result == kIOReturnSuccess && parent != 0).then(|| IoObject(parent))
+}
+
 /// A property of the entry itself.
 fn property_of(entry: &IoObject, key: &str) -> Option<CFType> {
     let key = CFString::new(key);
@@ -129,5 +176,11 @@ mod tests {
                 .all(|s| s.battery_percent.is_none_or(|b| b >= 0))
         );
         battery_services().expect("IOKit query");
+    }
+
+    #[test]
+    fn a_missing_usb_device_has_no_entry() {
+        // No registry entry has ID 0. Read-only: nothing is opened.
+        assert!(usb_entry(0).is_none());
     }
 }

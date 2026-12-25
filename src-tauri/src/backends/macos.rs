@@ -343,6 +343,7 @@ mod tests {
         let routine = ReadRequest {
             user: false,
             system_profiler: true,
+            show_built_in: false,
         };
         let user = ReadRequest {
             user: true,
@@ -351,6 +352,7 @@ mod tests {
         let off = ReadRequest {
             user: true,
             system_profiler: false,
+            ..routine
         };
         let mins = |m: u64| Some(Duration::from_secs(m * 60));
 

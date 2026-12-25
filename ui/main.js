@@ -256,7 +256,12 @@ els.back.addEventListener('click', () => {
 // ---- settings ----
 
 const NUMBER_FIELDS = /** @type {const} */ (['lowThreshold', 'criticalThreshold', 'intervalSecs']);
-const FLAG_FIELDS = /** @type {const} */ (['notifications', 'popup', 'macosSystemProfiler']);
+const FLAG_FIELDS = /** @type {const} */ ([
+  'notifications',
+  'popup',
+  'macosSystemProfiler',
+  'showBuiltIn',
+]);
 
 /** @param {string} name */
 const field = (name) => /** @type {HTMLInputElement} */ (els.form.elements.namedItem(name));

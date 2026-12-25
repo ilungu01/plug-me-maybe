@@ -1102,3 +1102,99 @@ button, ⌘W / Ctrl+W or the OS close it completely" in *The island stays as a p
   - macOS: the focus goes back to the app you were in.
   - Windows: Alt+F4 on the open island shrinks it, and on the pill does nothing.
   - *Quit* takes the island away.
+
+## Device list, phase 6: USB devices
+- **The USB source** (`backends/usb/list.rs`) runs on every OS. It comes first, then the
+  hedgehog-case source (Windows) and Bluetooth.
+  - Each read lists nusb's devices (`list_devices`), once each by `id()`, and adds what the OS
+    says (`Extras`, one per OS). `usb::devices` then turns them into rows.
+  - No device is opened. Only the product string nusb already has is used, never
+    `get_*_string()` or the serial number.
+  - A failed listing is one problem, "Couldn't list USB devices (…)", shown in the island's USB
+    banner.
+- **Dependencies:** `nusb = "0.2.10"` and `futures-core = "0.3"`. Cargo.lock gains only nusb;
+  everything it needs was already in the tree, windows-sys 0.101 included. The release size
+  wasn't measured in this phase (the plan's estimate is about 50 KB).
+- **Plug/unplug events:**
+  - The watch is created in `UsbSource::start()` at app start, before the first listing, so no
+    event is missed. It is called `start`, not `new`: it starts a thread, so it shouldn't be a
+    `Default` (clippy's `new_without_default`).
+  - A `usb-hotplug` thread polls the watch with a park/unpark waker. What the events say is
+    ignored and never logged, since their `Debug` would print a `DeviceInfo`.
+  - `Bursts` (pure, tested) asks for a re-read 500 ms after a burst's first event and once
+    more 2 s after its last. Later events don't push the first re-read back, so a long burst
+    can't hold the update. Each request is a `try_send` into a capacity-1 channel, and the
+    thread ends when the channel closes.
+  - If the watch or its thread can't start, one stderr line (`usb: no plug/unplug events (…)`),
+    and the list updates on the interval.
+- **Rows** (`backends/usb/mod.rs`, pure, tested on every OS):
+  - Never shown: hubs (class 09), billboard devices (class 11) and Bluetooth radios (an
+    E0/01/01 interface, or that device class when the OS gave no interfaces). A device with a
+    Bluetooth interface is hidden as a whole, even with other interfaces (a Wi-Fi and
+    Bluetooth combo).
+  - Built-in devices show only with *Show built-in devices* on. "Unknown" shows.
+  - Names: the product string, trimmed, so a device the OS names is never renamed. Without
+    one:
+    1. the receiver table: 26 entries, the HyperX dongle and the Logitech and Lenovo receivers
+       that the kernel's `hid-logitech-dj.c` and Solaar name (their IDs only). Until phase 7
+       it only names them.
+    2. "<vendor> <kind>" from 151 short brand names, such as "Logitech keyboard";
+    3. "USB device VVVV:PPPP".
+  - Ids as in §3.1: `usb:VVVV:PPPP@<bus>-<ports>`. Without a port chain: `@x<hash>-<port>` on
+    Windows (FNV-1a, 32 bits, of the hub's instance ID, which can hold a serial number) and
+    `@addr<n>` elsewhere. Duplicates get `#2`, `#3` in listing order.
+- **Kinds** (`backends/kind.rs`): the §4.1 table. Each interface's kind counts once, in
+  `Kind` order.
+  - Audio by whole words of the name, case ignored: headset(s), headphone(s), speaker(s),
+    mic or microphone(s). "soundbar" (a speaker) and "mic" are additions.
+  - Addition: an audio interface on a device that also has a video interface is a microphone
+    (a webcam's), so a webcam reads "webcam, microphone".
+  - A still-image device (06/01/01) is a phone when its name has the word iPhone or iPad, and
+    a camera otherwise.
+- **Built in, per OS:**
+  - Linux (`usb/linux.rs`): the `removable` walk from §4.1, over
+    `/sys/bus/usb/devices/<bus>-<ports>`, named from nusb's bus number and port chain, so no
+    symlink needs resolving. Root hubs are never asked. Tested on a temp-dir fixture.
+  - Windows (`usb/windows.rs`): `DEVPKEY_Device_InLocalMachineContainer`, else the container
+    ID compared with the local machine's. The container ID is read only when the first answer
+    is missing.
+  - macOS (`usb/macos.rs`, `iokit::usb_entry`): the device is found by its registry ID. Its
+    port type is `port-status & 0xF` of its port, or else its own `USBPortType`.
+    - Internal (2) → built in. Captive (1) → built in at depth 1 only. The T2's virtual bus
+      (nusb's `VHCI` buses) → built in. Other types → external. No type → unknown.
+    - Deviation: "a root port of a built-in controller" became "depth 1": every controller a
+      Mac lists counts as its own. A Thunderbolt dock's controller with a captive port would
+      count too, which seems unlikely.
+    - Seen on this Mac (Apple silicon): its own USB-C ports report type 5 and the ports of the
+      hub on them 0. Neither is internal or captive, so both are external, as expected.
+  - Deviation from §3.2 ("a failed built-in check logs one line"): a missing answer isn't
+    logged. It is expected (desktops, a device unplugged during the read), and a line per read
+    would repeat at every interval and every plug.
+- **macOS names:** nusb looks the product string up through the device's parents too, so a
+  device without one would take its hub's name. The macOS extras use the device's own
+  `kUSBProductString` (or `USB Product Name`), or none.
+- **The setting:** `showBuiltIn` (default off) is the "Show built-in devices" switch in the
+  island's Settings, after the macOS switch. `ReadRequest` gains `show_built_in`. A change
+  is saved and read at once, since `set_settings` already asks for a refresh.
+- **`Sources::kinds()`** names each kind once, in source order. On Windows the USB and
+  hedgehog-case sources are both `usb`: a failed reading shows its message once in the USB
+  banner, and the snapshot's `sources` lists `usb` once.
+- **What changes:**
+  - Every OS shows a USB section, with "No USB devices connected" when there are none.
+  - On Windows, the HyperX mouse shows under its dongle's row, now that the parent hint
+    resolves.
+  - The tray's problem icon needs both sources to fail with nothing listed.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 275 tests passed (2 ignored), on top of the close-button
+    change; the Windows and Linux check scripts.
+  - The new ignored test `the_source_lists_and_watches` ran here: the watch started and the
+    listing had no problems. A one-off print of its rows, since removed, showed the G502 as a
+    mouse and the USB LAN adapter as a network adapter. Both hubs were hidden and nothing was
+    built in.
+  - The debug app ran in demo mode for 12 s with an empty log.
+- **Still to VERIFY**, with docs/TESTING.md:
+  - plugging and unplugging on each OS: a hub or dock in one update, and the Windows
+    follow-up for kinds;
+  - built-in devices hidden on a Windows laptop, a Linux laptop, an Intel Mac and a T2 Mac;
+  - on Windows, the HyperX mouse under its dongle;
+  - the release size.

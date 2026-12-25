@@ -2057,6 +2057,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nusb"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31ec5c8ca04dd57425f76c853f89f207805eb549e1ea9bff3c544de469590d20"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "futures-core",
+ "io-kit-sys",
+ "js-sys",
+ "linux-raw-sys",
+ "log",
+ "once_cell",
+ "rustix",
+ "slab",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "objc2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2468,9 +2490,11 @@ dependencies = [
  "anyhow",
  "block2",
  "core-foundation",
+ "futures-core",
  "futures-util",
  "gtk",
  "io-kit-sys",
+ "nusb",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

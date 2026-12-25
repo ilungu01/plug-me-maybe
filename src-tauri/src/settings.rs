@@ -38,6 +38,8 @@ pub struct Settings {
     /// macOS only: read AirPods/Beats levels with the (expensive, rate-limited)
     /// `system_profiler` call.
     pub macos_system_profiler: bool,
+    /// List built-in devices too (a laptop's own camera, keyboard…).
+    pub show_built_in: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             notifications: true,
             popup: true,
             macos_system_profiler: true,
+            show_built_in: false,
         }
     }
 }
@@ -82,6 +85,7 @@ impl Settings {
             notifications: flag("notifications", d.notifications),
             popup: flag("popup", d.popup),
             macos_system_profiler: flag("macosSystemProfiler", d.macos_system_profiler),
+            show_built_in: flag("showBuiltIn", d.show_built_in),
         }
     }
 
@@ -186,6 +190,7 @@ mod tests {
         assert_eq!(s.critical_threshold, 10);
         assert_eq!(s.interval_secs, 120);
         assert!(s.notifications && s.popup && s.macos_system_profiler);
+        assert!(!s.show_built_in);
         assert_eq!(
             s.thresholds(),
             Thresholds {
@@ -219,6 +224,7 @@ mod tests {
                 "notifications": true,
                 "popup": true,
                 "macosSystemProfiler": true,
+                "showBuiltIn": false,
             })
         );
     }
@@ -232,6 +238,7 @@ mod tests {
             notifications: false,
             popup: true,
             macos_system_profiler: false,
+            show_built_in: true,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
@@ -279,12 +286,14 @@ mod tests {
             "notifications": "no",
             "popup": false,
             "intervalSecs": null,
+            "showBuiltIn": 1,
         }));
         assert_eq!(s.low_threshold, 20);
         assert_eq!(s.critical_threshold, 7);
         assert!(s.notifications);
         assert!(!s.popup);
         assert_eq!(s.interval_secs, 120);
+        assert!(!s.show_built_in);
     }
 
     #[test]
@@ -316,6 +325,7 @@ mod tests {
             notifications: false,
             popup: false,
             macos_system_profiler: true,
+            show_built_in: true,
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);

@@ -45,6 +45,30 @@ Terminal in System Settings → Notifications.
       cards appear.
 - [ ] *Pause alerts for 1 h*: no notifications or cards until the pause ends.
 
+## USB devices, without `--demo` (every OS)
+- [ ] Every USB device that is plugged in appears in the USB section, named as the OS names it,
+      with its kind: a mouse as "mouse", a stick as "storage", a webcam as "webcam", a LAN
+      adapter as "network adapter". The names match System Information (macOS), Device Manager's
+      "Bus reported device description" (Windows) or `lsusb` (Linux).
+- [ ] Plug a device in: it appears within about a second, without *Refresh now*. Unplug it: it
+      goes within about a second. On Windows, its kind may follow about 2 s later.
+- [ ] Plug in a hub or a dock with devices on it: the devices appear, the hub itself doesn't.
+      All of them appear in one update, not one by one.
+- [ ] No Bluetooth radio appears in the USB section, nor the "billboard" device of a USB-C
+      display adapter.
+- [ ] Two identical devices (two of the same stick) both appear.
+- [ ] A wireless receiver (Logitech Unifying or Bolt, a gaming dongle) appears as one row, named
+      as the OS names it. The devices behind it come in a later phase, except the HyperX mouse
+      on Windows (see the hedgehog-case checklist).
+- [ ] **VERIFY** on a laptop (Windows, Linux, or an Intel Mac): its own camera, keyboard,
+      trackpad and fingerprint reader don't appear. Turn on *Show built-in devices* in Settings:
+      they appear at once. Turn it off: they go. On a desktop, every USB device shows either way,
+      unless the firmware marks a port as internal. Apple silicon Macs have no built-in USB
+      devices.
+- [ ] **VERIFY** on a Mac with a T2 chip: the Touch Bar, the camera and the T2's other devices
+      appear only with *Show built-in devices* on.
+- [ ] After plugging and unplugging a few times, the app idles at 0 % CPU.
+
 ## Linux (BlueZ), without `--demo`
 - [ ] A connected BLE device that shows a battery % in the desktop's Bluetooth settings appears
       in the tray and the window, named by its alias.
@@ -73,9 +97,10 @@ the terminal, prefixed `hedgehog-case:`, along with every report sent to and rec
 dongle.
 - [ ] Without the dongle: the log says `no dongle with USB ID 03F0:0AB5`, and the Bluetooth list is
       the same as before.
-- [ ] Plug in the dongle with the mouse on: the log says `dongle found` and lists a usage page
-      `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears in the USB
-      section, as a mouse, with no level. About 6 s later it shows a level, without another
+- [ ] Plug in the dongle with the mouse on: the dongle appears in the USB section within about
+      a second, named as Windows names it. The log says `dongle found` and lists a usage page
+      `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears under the
+      dongle's row, as a mouse, with no level. About 6 s later it shows a level, without another
       *Refresh now*.
 - [ ] The level matches NGENUITY (Legacy), if it's installed. NGENUITY may stay open.
 - [ ] The log shows `level <n> %, <v> mV` once per read (or `no voltage in the reply` if the
@@ -87,10 +112,11 @@ dongle.
       just before the problem line. A problem that repeats is written once, until it clears.
 - [ ] Switch the mouse off: it disappears after *Refresh now*. Switch it on: it comes back with
       no level, then its level about 6 s later (not 40 % first).
-- [ ] Switch the mouse to Bluetooth: the dongle entry disappears. If Windows shows the mouse's
-      level in Settings, it appears in the Bluetooth section under its Bluetooth name instead.
-- [ ] Unplug the dongle: the mouse disappears and the log says `no dongle`. Your Bluetooth
-      devices are listed throughout.
+- [ ] Switch the mouse to Bluetooth: `ej-tvoiu-mati` disappears from under the dongle, and the
+      dongle stays. If Windows shows the mouse's level in Settings, the mouse appears in the
+      Bluetooth section under its Bluetooth name instead.
+- [ ] Unplug the dongle: the dongle and the mouse disappear, and the log says `no dongle`. Your
+      Bluetooth devices are listed throughout.
 - [ ] *Refresh now* still feels instant with the dongle plugged in.
 - [ ] The log has one header line (`Plug Me Maybe <version>: hedgehog-case log`), at the top,
       however long the app runs. Bluetooth problems, if there are any, are in the same file as
