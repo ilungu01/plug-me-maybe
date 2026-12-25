@@ -817,3 +817,84 @@ to the current `PLAN.md`.
 - **Still to VERIFY:** how it looks and moves (the shape, the ears, the curves, the icons,
   the rows); the fallback curve on WebKitGTK before 2.44; the ears and shadow on Windows and
   on X11; a Mac with a notch.
+
+## Device list, phase 4: the tray
+- **The glyph** is a plug on a 16-unit grid (`tray_icon_render.rs`): two prongs, the body, a
+  neck and a short cable, each a rounded rectangle drawn from signed distances.
+  - It is symmetric about x = 7.5, which leaves the lower-right corner to the badge.
+  - Its edges sit on whole units, so they are sharp at 16 px (1 px per unit) and on the macOS
+    canvas (2 px). At 20, 24 or 28 px each edge is rounded to a whole pixel.
+- **macOS** gets a template image, set with `icon_templated` and `set_icon_templated`.
+  - The canvas is 32 × 44 px (16 × 22 pt). The glyph is 30 px (15 pt) tall, and the canvas
+    ends at the badge's right edge.
+  - Low: a 4 pt dot beside the body's lower-right corner, with a 1 pt gap cut out of the plug
+    around it.
+  - Critical: a 6 pt badge at the same centre with an "!" knocked out of it. Its gap bites
+    into the body and the neck, but not the cable.
+  - Problem: the glyph at half alpha.
+- **Windows and Linux** keep v1's colours: a white body with a `#1F2430` outline, 1 px for
+  every 16 px of icon.
+  - Each narrower part's white core runs into the wider part's, so the cores make one shape
+    and the outline traces only the outside. Every part keeps a white core down to 16 px
+    (tested from 16 to 48 px).
+  - Low and critical add an amber (`#E0A100`) or red (`#D64541`) dot with a dark ring in the
+    lower-right corner. A problem greys the body (`#8A8F98`).
+  - Windows: `round(16 × scale)` of the primary monitor, read on every refresh. The refresh
+    runs on the main thread, where tauri-runtime-wry answers the query inline. The size is
+    kept between 16 and 256; a scale that can't be read gives 16.
+  - Linux: 32 px.
+- **The state** comes from the rows' `level`: critical, then low, else the plain plug (also
+  before the first read and with nothing connected).
+  - Problem means every registered source reported a problem *and* no device was read. A
+    source that fails on one device (the merge's "Couldn't read one device") still read the
+    others, so the icon shows their levels.
+- **The cache** keys on (state, size, mode) and keeps up to 8 icons. The icon is set only
+  when the key changes, so Linux writes one PNG per change of state.
+  - The icon and the tooltip are remembered only once they were set, so a failed update is
+    retried on the next refresh. Before, it stayed wrong until the next change.
+- **The menu:**
+  - The summary counts each section as the island does: a device behind a receiver counts in
+    its receiver's section. The noun goes with the last count ("2 USB · 1 Bluetooth device").
+    Otherwise it says "Checking devices…", "No devices connected" or "Couldn’t read devices".
+  - Device lines run across both sections: `model::groups_across_sections` orders the
+    island's groups by their lowest level, then the ones without a level, ties by name, then
+    id.
+  - The cap: low and critical devices and their receivers are always listed; the other
+    lines fill what is left of the 8, in order, then "…and N more". So only urgent devices
+    can take the list past 8 lines.
+  - The kinds use `Kind::label`, the same words as `KIND_LABELS`; a test reads `shared.js`
+    to keep them equal.
+  - *Open window* is now *Open Plug Me Maybe*.
+- **Sanitizing** (PLAN §5.3), in order:
+  - Control characters go, tabs included.
+  - A deviation: the explicit bidi controls go too (U+061C, U+200E, U+200F, U+202A–U+202E,
+    U+2066–U+2069). A USB device names itself, and an override could make its line read
+    differently from what it is.
+  - The text is trimmed, then cut at 40 characters (39 and "…").
+  - Last, `&` becomes `&&`: muda reads a single `&` as a mnemonic on every OS, and macOS
+    drops it.
+  - Problem lines get the same, cut at 80 characters, because they can carry an OS error.
+- **The tooltip** lists the app's name, the summary, the most urgent battery ("Mouse 8 % —
+  critical", or "MX Keys — low" for a level reported as a word) and, as in v1, "Alerts
+  paused".
+  - The most urgent battery is the lowest low or critical device, the first one on a tie, as
+    in the island's summary. With none, there is no battery line.
+  - It is measured in UTF-16 units: tray-icon copies at most 128 of them into Windows'
+    `szTip`, so a longer text would lose its closing NUL.
+  - The device's name gets the room the other lines leave, so the level always shows. As a
+    last resort whole lines are dropped, and a "…" line says so.
+- **A fix to phase 3: the order of kinds.** `Kind` listed `Microphone` and `Audio` before
+  `Webcam` and `Camera`, as PLAN §3.1 does.
+  - So the demo's webcam read "microphone, webcam" and the island gave it the microphone
+    icon. Phase 3's notes said it showed the camera; its check fed the page kinds that Rust
+    had not sorted.
+  - `Webcam` and `Camera` now come before the audio kinds, so rows read `HD Webcam (webcam,
+    microphone)`, as in PLAN §3's example.
+- **Checks:** fmt, clippy (`-D warnings`), 231 tests passed (1 ignored), and the Linux and
+  Windows check scripts. The debug app ran in demo mode for 12 s with no tray errors in its
+  log.
+- **Still to VERIFY:**
+  - The glyph and badges by eye: macOS in light and dark, on Retina and 1× screens; Windows
+    at 100, 125, 150 and 200 %; Linux on a light and a dark panel.
+  - A name with `&` in the Windows tooltip, which isn't escaped there.
+  - Windows picking up a scale change at the next refresh.

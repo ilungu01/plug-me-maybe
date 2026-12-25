@@ -23,7 +23,9 @@ pub enum Transport {
 }
 
 /// What a device is. A device can be several things (a webcam with a microphone);
-/// the order here is the order they are listed in. `ui/shared.js` has the labels.
+/// the order here is the order they are listed in, and the first one picks the island's
+/// icon, so a camera comes before the audio kinds it carries. `ui/shared.js` has the
+/// labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -35,14 +37,14 @@ pub enum Kind {
     Gamepad,
     Joystick,
     Remote,
+    Webcam,
+    Camera,
     Headset,
     Headphones,
     Earbuds,
     Speaker,
     Microphone,
     Audio,
-    Webcam,
-    Camera,
     Storage,
     Printer,
     Scanner,
@@ -54,6 +56,41 @@ pub enum Kind {
     CardReader,
     Serial,
     Display,
+}
+
+impl Kind {
+    /// The word the tray menu shows; `KIND_LABELS` in `ui/shared.js` has the same ones.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mouse => "mouse",
+            Self::Keyboard => "keyboard",
+            Self::Keypad => "keypad",
+            Self::Touchpad => "touchpad",
+            Self::PenTablet => "pen tablet",
+            Self::Gamepad => "game controller",
+            Self::Joystick => "joystick",
+            Self::Remote => "remote",
+            Self::Headset => "headset",
+            Self::Headphones => "headphones",
+            Self::Earbuds => "earbuds",
+            Self::Speaker => "speaker",
+            Self::Microphone => "microphone",
+            Self::Audio => "audio",
+            Self::Webcam => "webcam",
+            Self::Camera => "camera",
+            Self::Storage => "storage",
+            Self::Printer => "printer",
+            Self::Scanner => "scanner",
+            Self::Phone => "phone",
+            Self::Computer => "computer",
+            Self::Watch => "watch",
+            Self::NetworkAdapter => "network adapter",
+            Self::SecurityKey => "security key",
+            Self::CardReader => "card reader",
+            Self::Serial => "serial device",
+            Self::Display => "display",
+        }
+    }
 }
 
 /// A battery level reported only as a word, not a percentage (Linux
@@ -183,6 +220,13 @@ impl Device {
     pub fn with_component(mut self, name: impl Into<String>, level: u8) -> Self {
         self.components.insert(name.into(), level);
         self
+    }
+
+    /// "webcam, microphone"; a receiver can carry either, so "mouse or keyboard"; empty
+    /// when unknown. `kindsText` in `ui/shared.js` does the same.
+    pub fn kinds_text(&self) -> String {
+        let labels: Vec<&str> = self.kinds.iter().map(|k| k.label()).collect();
+        labels.join(if self.receiver { " or " } else { ", " })
     }
 
     /// Turns a coarse level into a percentage with [`Coarse::percent`], so the monitor
@@ -410,6 +454,19 @@ pub fn sort_for_display(views: Vec<DeviceView>) -> Vec<DeviceView> {
         .into_iter()
         .flat_map(|(top, children)| std::iter::once(top).chain(children))
         .collect()
+}
+
+/// The groups of [`sort_for_display`] (a device and the ones listed under it) in one
+/// list, without its sections, as the tray menu shows them (PLAN §5.3): by the lowest
+/// level in each group, then the groups without one, ties by name, then id. `views`
+/// must be in display order.
+pub fn groups_across_sections(views: &[DeviceView]) -> Vec<&[DeviceView]> {
+    let mut groups: Vec<&[DeviceView]> = views.chunk_by(|_, next| next.depth > 0).collect();
+    groups.sort_by_cached_key(|group| {
+        let lowest = group.iter().filter_map(|v| v.effective).min();
+        order_key(lowest, &group[0])
+    });
+    groups
 }
 
 /// Lowest level first, no level last, then name (ignoring case), then id.
@@ -714,6 +771,97 @@ mod tests {
             order(&sort_for_display(views)),
             [("deep", 0), ("a", 0), ("lost", 0)]
         );
+    }
+
+    fn group_ids<'a>(groups: &[&'a [DeviceView]]) -> Vec<Vec<&'a str>> {
+        groups
+            .iter()
+            .map(|g| g.iter().map(|v| v.device.id.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_menu_order_ignores_the_sections_but_keeps_the_groups() {
+        let views = sort_for_display(vec![
+            usb_view(Device::new("r", "USB Receiver", None, "test").receiver()),
+            usb_view(Device::new("m", "Travel Mouse", Some(30), "test").parent("r")),
+            usb_view(Device::new("k", "Wireless Keyboard", Some(60), "test").parent("r")),
+            usb_view(Device::new("cam", "Webcam", None, "test")),
+            view("buds", "Earbuds", Some(12)),
+            view("spk", "Speaker", None),
+            view("pad", "Gamepad", Some(45)),
+        ]);
+        // Display order puts every USB device first; the menu orders the groups by
+        // their lowest level across both sections, then the ones without a level.
+        assert_eq!(
+            group_ids(&groups_across_sections(&views)),
+            [
+                vec!["buds"],
+                vec!["r", "m", "k"],
+                vec!["pad"],
+                vec!["spk"],
+                vec!["cam"],
+            ]
+        );
+        assert!(groups_across_sections(&[]).is_empty());
+    }
+
+    #[test]
+    fn kinds_read_as_a_list_or_as_alternatives_for_a_receiver() {
+        // Listed camera first whatever order a backend adds them in, as `HD Webcam
+        // (webcam, microphone)` in PLAN §3.
+        let webcam =
+            Device::new("w", "Webcam", None, "test").kinds([Kind::Microphone, Kind::Webcam]);
+        assert_eq!(webcam.kinds, [Kind::Webcam, Kind::Microphone]);
+        assert_eq!(webcam.kinds_text(), "webcam, microphone");
+        let receiver = Device::new("r", "Receiver", None, "test")
+            .receiver()
+            .kinds([Kind::Keyboard, Kind::Mouse]);
+        assert_eq!(receiver.kinds_text(), "mouse or keyboard");
+        assert_eq!(Device::new("x", "X", None, "test").kinds_text(), "");
+    }
+
+    #[test]
+    fn kind_labels_match_the_page() {
+        // ui/shared.js's KIND_LABELS, so the tray menu and the island use the same words.
+        let js = include_str!("../../ui/shared.js");
+        let start = js.find("export const KIND_LABELS").unwrap();
+        let labels = &js[start..start + js[start..].find("});").unwrap()];
+        let all = [
+            Kind::Mouse,
+            Kind::Keyboard,
+            Kind::Keypad,
+            Kind::Touchpad,
+            Kind::PenTablet,
+            Kind::Gamepad,
+            Kind::Joystick,
+            Kind::Remote,
+            Kind::Headset,
+            Kind::Headphones,
+            Kind::Earbuds,
+            Kind::Speaker,
+            Kind::Microphone,
+            Kind::Audio,
+            Kind::Webcam,
+            Kind::Camera,
+            Kind::Storage,
+            Kind::Printer,
+            Kind::Scanner,
+            Kind::Phone,
+            Kind::Computer,
+            Kind::Watch,
+            Kind::NetworkAdapter,
+            Kind::SecurityKey,
+            Kind::CardReader,
+            Kind::Serial,
+            Kind::Display,
+        ];
+        for kind in all {
+            let key = serde_json::to_value(kind).unwrap();
+            let line = format!("  {}: '{}',", key.as_str().unwrap(), kind.label());
+            assert!(labels.contains(&line), "{line}");
+        }
+        assert_eq!(labels.matches(": '").count(), all.len());
     }
 
     impl DeviceView {
