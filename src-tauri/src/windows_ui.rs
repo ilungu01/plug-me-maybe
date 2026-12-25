@@ -1,12 +1,12 @@
 //! Windows are created on demand and destroyed when closed, never hidden, so no
 //! webview stays alive in the background (PLAN §2). The island's pill is the one the
-//! user chose to keep: once opened, the island lives until it is closed.
+//! user chose to keep: once opened, the island lives until the app quits.
 //!
 //! - The island (label `main`): opened from the tray, it grows out of the top centre
 //!   of the screen, and shrinks back into a pill that stays there when the user looks
-//!   away (PLAN §5.1, docs/DECISIONS.md). Only its close button, ⌘W / Ctrl+W or the OS
-//!   close it. In window mode it is a normal window instead. Its state machine and
-//!   geometry are in `island.rs`.
+//!   away (PLAN §5.1, docs/DECISIONS.md). Its close button, ⌘W / Ctrl+W and the OS's
+//!   close requests shrink it into the pill too. In window mode it is a normal window
+//!   instead, which they close. Its state machine and geometry are in `island.rs`.
 //! - Alert cards: small frameless always-on-top windows, one per critical device,
 //!   stacked in the corner of the primary screen's work area. They never take
 //!   keyboard focus.
@@ -105,8 +105,9 @@ pub fn island_shrunk(app: &AppHandle, turn: u64) {
     on_main_thread(app, move || shrink_to_pill(&handle, turn));
 }
 
-/// macOS: once a tray click or Esc has put the island away, the app the user was in
-/// gets the focus back; the pill stays on screen, but it isn't where the user types.
+/// macOS: once a tray click, Esc or the close button has put the island away, the app
+/// the user was in gets the focus back; the pill stays on screen, but it isn't where
+/// the user types.
 /// A click elsewhere has already moved the focus. Windows and X11 have no such call:
 /// the pill keeps the focus until the user clicks elsewhere.
 fn give_focus_back(step: Step) {
@@ -369,12 +370,14 @@ fn on_island_event(app: &AppHandle, island_mode: bool, event: &WindowEvent) {
             run(app, step, None);
         }
         // Every close goes through here: the page's own triggers call `closeWindow()`.
+        // The island shrinks into its pill instead, as for Esc.
         WindowEvent::CloseRequested { api, .. } => {
             let (allow, step) = app.state::<AppState>().lock().island.close_requested(now);
             if !allow {
                 api.prevent_close();
             }
             run(app, step, None);
+            give_focus_back(step);
         }
         WindowEvent::Destroyed => {
             #[cfg(target_os = "macos")]

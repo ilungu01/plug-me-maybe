@@ -1058,3 +1058,47 @@ stays on screen until it is closed completely, and a click on a device opens Set
   - the mouse in the USB section, as a mouse;
   - its level about 6 s after it is switched on, without *Refresh now*;
   - one header line in the log, however long the app runs.
+
+## The close button keeps the pill
+Asked for on 2026-12-25, outside the plan's phases: the island must not disappear when × is
+pressed. Once opened, it goes away only when the app quits. This replaces "Only the close
+button, ⌘W / Ctrl+W or the OS close it completely" in *The island stays as a pill*.
+- **The behaviour:**
+  - The close button, ⌘W / Ctrl+W and the OS's close requests (Alt+F4 on Windows, a window
+    manager's close on X11) shrink the open island into the pill, exactly as Esc does. A
+    pending valid edit is saved and an invalid one dropped. On macOS the app the user was in
+    gets the focus back.
+  - On the pill they do nothing. *Quit* in the tray menu is the only way to take the island
+    off the screen.
+  - Window mode (no tray, or Linux under Wayland) has no pill and is unchanged: these keys and
+    the button close the window. With a tray, it opens again from there; without one, closing
+    it quits, as before.
+  - An island whose page is still loading was never shown, so a close request still closes
+    it. A tray click during a slow cold start still takes the open back, too.
+- **How:** only the state machine decides it. `close_requested` puts an open island away
+  (`dismiss`: the pill in island mode, a close in window mode), ignores the pill, and closes
+  an island that is still loading. The page still sends every close through Rust
+  (`closeWindow()`, then `CloseRequested`), so the page and the OS share one path. After a
+  close request, Rust gives the focus back on macOS, as it does after Esc.
+- **A page that couldn't start** (the window-mode fallback inside the island's window) closed
+  itself on a collapse. Now it can't: it ignores the collapse, so Rust makes the window the
+  pill's size, and the next expand asks for room for its message again.
+- **A trade-off with PLAN §2:** once opened, the island's webview stays alive until the app
+  quits, since × no longer frees it. Phase 2 measured the open island on macOS at
+  22.5–23 MB for the app, plus WebKit's helper processes (about 86 MB RSS together). Not
+  measured again.
+- **Docs:** the keyboard check in docs/TESTING.md now describes this. The README's "Esc or
+  ⌘W / Ctrl+W closes it" still describes v1's window. Phase 9 rewrites the README.
+- **Tests:** three state-machine tests replace one: a close request shrinks the island, a
+  window-mode window closes, and an island still loading closes. Three tests that closed an
+  island now use a window-mode one.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 242 tests passed (1 ignored); the Windows and Linux check
+    scripts. `node --check` parses the page's scripts.
+  - The debug app ran in demo mode for 12 s with an empty log.
+- **Still to VERIFY**, by hand:
+  - On each OS, × and ⌘W / Ctrl+W shrink the island into the pill, and a click on the pill
+    or the tray icon opens it again.
+  - macOS: the focus goes back to the app you were in.
+  - Windows: Alt+F4 on the open island shrinks it, and on the pill does nothing.
+  - *Quit* takes the island away.

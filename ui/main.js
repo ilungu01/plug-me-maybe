@@ -1,7 +1,8 @@
 // The island: the summary, the devices in their USB and Bluetooth sections, and
 // Settings behind the gear button (a click on a device opens it too). It grows out of
 // the notch or pill when it opens, shrinks back into the pill when the user looks away
-// or presses Esc, and the pill stays on screen until the island is closed (island.css).
+// or presses Esc or the close button, and the pill stays on screen until the app quits
+// (island.css).
 // In window mode (no tray, or Linux under Wayland) the same page fills a normal window,
 // with no shape, no pill and no motion.
 import {
@@ -74,6 +75,9 @@ let mode = 'window';
 let maxHeight = 0;
 /** How much of the panel's top the camera notch hides, in px. */
 let topInset = 0;
+/** The window's height when the page couldn't start: room for its error message. */
+const FALLBACK_HEIGHT = 200;
+
 /** Set once the island began closing; nothing opens, grows or closes it again. */
 let closing = false;
 /** What Rust last asked for: the open panel (true), or the pill (false). */
@@ -551,8 +555,9 @@ function requestExpand() {
   if (!closing) api.islandExpand().catch((e) => console.error('expand failed', e));
 }
 
-/** The close button or Cmd+W / Ctrl+W: gone until the tray opens it again. The close
- * goes through Rust (CloseRequested), which answers with island-close. */
+/** The close button or Cmd+W / Ctrl+W. The close goes through Rust (CloseRequested),
+ * which keeps the island: it answers with island-collapse, as for Esc. A window, which
+ * has no pill, gets island-close and closes. */
 function requestClose() {
   if (!closing) api.closeWindow().catch((e) => console.error('close failed', e));
 }
@@ -560,11 +565,9 @@ function requestClose() {
 /** Rust's island-collapse: save a pending edit and shrink into the pill, which stays. */
 function onCollapse(/** @type {number} */ turn) {
   if (closing) return;
-  // The page couldn't start (window mode as a fallback): it has no pill, so it closes.
-  if (mode !== 'island') {
-    requestClose();
-    return;
-  }
+  // The page couldn't start (window mode as a fallback): it has no pill to shrink into.
+  // Rust makes the window the pill's size anyway, and the next expand makes room again.
+  if (mode !== 'island') return;
   wantOpen = false;
   collapseTurn = turn;
   setPill(true);
@@ -582,7 +585,12 @@ function onCollapse(/** @type {number} */ turn) {
 
 /** Rust's island-expand: grow out of the pill again, on the screen it is on now. */
 function onExpand(/** @type {import('./shared.js').IslandInfo | null} */ info) {
-  if (closing || mode !== 'island') return;
+  if (closing) return;
+  if (mode !== 'island') {
+    // The page couldn't start: make room for its message again, as at the start.
+    api.islandResize(FALLBACK_HEIGHT).catch(() => {});
+    return;
+  }
   if (info?.mode === 'island') setMode(info);
   wantOpen = true;
   setPill(false);
@@ -620,8 +628,8 @@ els.island.addEventListener('click', () => {
 });
 
 // Esc shrinks the island into its pill, in Settings too; a window, which has no pill,
-// closes. Cmd+W / Ctrl+W close it: as a tray app it has no menu bar to provide Cmd+W on
-// macOS. Enter or Space open the pill when it has the focus.
+// closes. Cmd+W / Ctrl+W do what the close button does: as a tray app it has no menu
+// bar to provide Cmd+W on macOS. Enter or Space open the pill when it has the focus.
 document.addEventListener('keydown', (e) => {
   const closeShortcut = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'w';
   if (closeShortcut) {
@@ -680,5 +688,5 @@ init().catch((e) => {
   els.error.textContent = `Couldn’t load the app state: ${e}`;
   // In island mode the window is still collapsed: make room for the message. Rust
   // ignores this in window mode.
-  api.islandResize(200).catch(() => {});
+  api.islandResize(FALLBACK_HEIGHT).catch(() => {});
 });

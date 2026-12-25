@@ -116,8 +116,11 @@ dongle.
       next check (or *Refresh now*).
 - [ ] With the app running, start it again (`cargo run`): no second tray icon; the first copy's
       window opens and the new process exits.
-- [ ] Keyboard only: Tab reaches Refresh and every setting, with a visible focus ring. Esc and
-      ⌘W / Ctrl+W close the window.
+- [ ] Keyboard only: Tab reaches Refresh and every setting, with a visible focus ring. Esc,
+      ⌘W / Ctrl+W and the close button shrink the island into its pill, which stays; on macOS
+      the app you were in gets the focus back. On the pill, ⌘W / Ctrl+W do nothing, and on
+      Windows neither does Alt+F4. Only *Quit* in the tray menu takes the island away. In window
+      mode (no tray, or Linux under Wayland) they close the window.
 - [ ] Low and critical devices show a "Low" / "Critical" tag next to the %, readable in light and
       dark mode.
 - [ ] VoiceOver / Narrator: a device row reads its name and "18 %, low"; the status line isn't

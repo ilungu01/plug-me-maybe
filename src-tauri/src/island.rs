@@ -306,7 +306,7 @@ pub enum Phase {
     /// Shown, open.
     Open,
     /// Shown as the pill it grows out of, or shrinking back into it. It stays until
-    /// the user closes it. Island mode only: a window-mode window closes instead.
+    /// the app quits. Island mode only: a window-mode window closes instead.
     Collapsed,
     /// The page was asked to close. The window goes when the page closes it, or
     /// after [`CLOSE_FALLBACK`].
@@ -426,11 +426,19 @@ impl Island {
     }
 
     /// The window was asked to close: by the page (the close button, ⌘W / Ctrl+W) or
-    /// by the OS. Returns whether to let it close now, and what to do. An island that
-    /// isn't closing yet starts its close instead, so the page can save and animate.
+    /// by the OS. Returns whether to let it close now, and what to do.
+    /// - The open island shrinks into the pill, as for Esc: once opened, it stays until
+    ///   the app quits. A window-mode window, which has no pill, starts its close
+    ///   instead, so the page can save and animate.
+    /// - The pill stays.
+    /// - An island whose page is still loading was never shown, so there is no pill to
+    ///   leave: it starts its close.
+    /// - A closing window, or one the state machine doesn't know, may go.
     pub fn close_requested(&mut self, now: Instant) -> (bool, Step) {
         match self.phase {
-            Phase::Opening | Phase::Open | Phase::Collapsed => (false, self.begin_close(now)),
+            Phase::Open => (false, self.dismiss(now)),
+            Phase::Collapsed => (false, Step::Nothing),
+            Phase::Opening => (false, self.begin_close(now)),
             Phase::Closing | Phase::Closed => (true, Step::Nothing),
         }
     }
@@ -913,26 +921,43 @@ mod tests {
     }
 
     #[test]
-    fn only_a_close_request_closes_it() {
+    fn a_close_request_shrinks_the_island_into_its_pill() {
         let t0 = Instant::now();
-        // The close button or ⌘W: prevent the close, let the page save and animate.
+        // The close button, ⌘W / Ctrl+W or the OS: never closed, put away as by Esc.
         let mut island = shown_island(t0);
+        assert_eq!(
+            island.close_requested(t0 + ms(100)),
+            (false, Step::Collapse(1))
+        );
+        assert_eq!(island.phase(), Phase::Collapsed);
+        assert!(!island.close_overdue(1));
+        // The pill stays, whatever asks.
+        assert_eq!(island.close_requested(t0 + ms(400)), (false, Step::Nothing));
+        assert_eq!(island.phase(), Phase::Collapsed);
+        assert!(island.shrink_due(1));
+        // It opens again as before.
+        assert_eq!(island.toggle(t0 + ms(1000)), Step::Expand);
+        assert_eq!(
+            island.close_requested(t0 + ms(2000)),
+            (false, Step::Collapse(3))
+        );
+    }
+
+    #[test]
+    fn a_window_mode_window_closes_on_a_close_request() {
+        let t0 = Instant::now();
+        // It has no pill: prevent the close, let the page save and animate.
+        let mut island = shown_island(t0);
+        island.info = Some(IslandInfo::window());
         assert_eq!(
             island.close_requested(t0 + ms(100)),
             (false, Step::Close(1))
         );
+        assert_eq!(island.phase(), Phase::Closing);
+        assert!(island.close_overdue(1));
         // The page closes its window when it's done.
         assert_eq!(island.close_requested(t0 + ms(400)), (true, Step::Nothing));
-        // From the pill too.
-        let mut island = collapsed_island(t0);
-        assert_eq!(
-            island.close_requested(t0 + ms(6000)),
-            (false, Step::Close(1))
-        );
-        assert_eq!(island.phase(), Phase::Closing);
-        assert!(!island.shrink_due(1));
-        assert!(island.close_overdue(1));
-        assert_eq!(island.destroyed(t0 + ms(6300)), Step::Nothing);
+        assert_eq!(island.destroyed(t0 + ms(450)), Step::Nothing);
         assert_eq!(island.phase(), Phase::Closed);
         assert!(!island.close_overdue(1));
         // No island known: let it close.
@@ -941,9 +966,23 @@ mod tests {
     }
 
     #[test]
+    fn an_island_still_loading_closes_on_a_close_request() {
+        let t0 = Instant::now();
+        let mut island = Island::default();
+        assert_eq!(island.toggle(t0), Step::Open(1));
+        assert_eq!(
+            island.close_requested(t0 + ms(100)),
+            (false, Step::Close(1))
+        );
+        assert!(!island.loaded(1, t0 + ms(200)));
+        assert_eq!(island.phase(), Phase::Closing);
+    }
+
+    #[test]
     fn after_a_close_the_tray_opens_it_again() {
         let t0 = Instant::now();
         let mut island = shown_island(t0);
+        island.info = Some(IslandInfo::window());
         island.close_requested(t0 + ms(1000));
         // Windows: a tray click right behind the click that closed it.
         assert_eq!(island.toggle(t0 + ms(1100)), Step::Nothing);
@@ -977,7 +1016,8 @@ mod tests {
         assert_eq!(island.focus_lost(t0 + ms(1000)), Step::Collapse(1));
         assert_eq!(island.open_main(t0 + ms(1010)), Step::Expand);
 
-        // While closing: open again once the window is gone.
+        // While closing (window mode): open again once the window is gone.
+        island.info = Some(IslandInfo::window());
         assert_eq!(
             island.close_requested(t0 + ms(2000)),
             (false, Step::Close(1))
@@ -987,6 +1027,7 @@ mod tests {
         assert_eq!(island.phase(), Phase::Opening);
         // The menu ignores the tray's close guard.
         let mut island = shown_island(t0);
+        island.info = Some(IslandInfo::window());
         island.close_requested(t0 + ms(1000));
         island.destroyed(t0 + ms(1050));
         assert_eq!(island.open_main(t0 + ms(1100)), Step::Open(2));
@@ -1008,6 +1049,7 @@ mod tests {
     fn late_callbacks_of_an_earlier_island_are_ignored() {
         let t0 = Instant::now();
         let mut island = shown_island(t0);
+        island.info = Some(IslandInfo::window());
         island.close_requested(t0 + ms(1000));
         island.destroyed(t0 + ms(1100));
         assert_eq!(island.toggle(t0 + ms(1500)), Step::Open(2));
