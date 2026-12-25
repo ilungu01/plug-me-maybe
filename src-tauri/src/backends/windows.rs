@@ -222,7 +222,7 @@ mod ffi {
 
     use super::{ENUMERATORS, Endpoint, Node, endpoint_address, merge, split_multi_sz};
     use crate::backends::hedgehog_case::{self, HidInterface, Transport};
-    use crate::backends::{Backend, ReadRequest};
+    use crate::backends::{Backend, ReadRequest, SourceRead};
     use crate::model::Device;
 
     /// The level shown in Settings → Bluetooth (BYTE, percent).
@@ -280,7 +280,7 @@ mod ffi {
     }
 
     impl Backend for WindowsBackend {
-        fn read(&self, _request: &ReadRequest) -> anyhow::Result<Vec<Device>> {
+        fn read(&self, _request: &ReadRequest) -> SourceRead {
             // The dongle doesn't need Bluetooth, so it's read even if Bluetooth fails.
             let mouse = self.hedgehog_case.read();
             let nodes = match read_nodes() {
@@ -288,10 +288,10 @@ mod ffi {
                 Err(e) => {
                     let message = format!("Couldn't read Bluetooth devices from Windows ({e})");
                     self.report_bluetooth(Some(message.clone()));
-                    // With the mouse to show, show it rather than only the error.
-                    return match mouse {
-                        Some(mouse) => Ok(vec![mouse]),
-                        None => Err(anyhow::anyhow!(message)),
+                    // The mouse is still shown, next to the problem.
+                    return SourceRead {
+                        devices: mouse.into_iter().collect(),
+                        problems: vec![message],
                     };
                 }
             };
@@ -309,7 +309,7 @@ mod ffi {
             };
             let mut devices = merge(&nodes, endpoints.as_deref());
             devices.extend(mouse);
-            Ok(devices)
+            SourceRead::ok(devices)
         }
 
         /// Only the hedgehog-case flow sends events: the re-read once the mouse's

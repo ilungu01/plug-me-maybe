@@ -1,4 +1,4 @@
-//! Pure alert logic and the time-left estimator (PLAN §1).
+//! Pure alert logic and the time-left estimator (docs/PLAN-v1.md §1).
 //!
 //! No I/O and no Tauri: the service feeds it device lists, and it answers with the
 //! alerts to raise. Time comes from an injectable [`Clock`] so tests are deterministic
@@ -157,7 +157,12 @@ impl Monitor {
             };
             let state = self.devices.entry(device.id.clone()).or_default();
             state.last_seen = now;
-            state.record(now, f64::from(battery));
+            if device.coarse.is_some() {
+                // A word stands for a range, not a measurement: no estimate from it.
+                state.history.clear();
+            } else {
+                state.record(now, f64::from(battery));
+            }
 
             let before = state.alerted;
             state.rearm(battery, th);
@@ -182,6 +187,7 @@ impl Monitor {
                     device_name: device.name.clone(),
                     level,
                     battery,
+                    coarse: device.coarse,
                     minutes_left: estimate_minutes(&state.history, now),
                 });
             }
@@ -366,9 +372,34 @@ mod tests {
                 device_name: "MX Master".into(),
                 level: Level::Low,
                 battery: 18,
+                coarse: None,
                 minutes_left: None,
             }]
         );
+    }
+
+    #[test]
+    fn coarse_levels_alert_without_an_estimate() {
+        use crate::model::Coarse;
+        let mut h = Harness::new();
+        let keyboard = |coarse: Coarse| {
+            Device::new("kb", "MX Keys", None, "test")
+                .coarse(coarse)
+                .resolve_coarse(TH)
+        };
+        for _ in 0..5 {
+            assert!(h.feed_device(&keyboard(Coarse::Normal)).alerts.is_empty());
+            h.advance(600.0);
+        }
+        let update = h.feed_device(&keyboard(Coarse::Low));
+        assert_eq!(update.alerts.len(), 1);
+        assert_eq!(update.alerts[0].level, Level::Low);
+        assert_eq!(update.alerts[0].coarse, Some(Coarse::Low));
+        h.advance(600.0);
+        let update = h.feed_device(&keyboard(Coarse::Critical));
+        assert_eq!(update.alerts[0].level, Level::Critical);
+        assert_eq!(update.alerts[0].minutes_left, None);
+        assert_eq!(h.monitor.minutes_left("kb"), None);
     }
 
     #[test]

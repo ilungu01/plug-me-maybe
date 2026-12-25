@@ -19,6 +19,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
 
+use crate::backends::Problem;
 use crate::model::{DeviceView, Thresholds};
 use crate::service::{AppState, State};
 use crate::tray_icon_render::{IconCache, IconKey, SIZE};
@@ -49,7 +50,7 @@ pub struct TrayModel {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuModel {
-    /// One disabled line per device, or a single status line.
+    /// One disabled line per device and one per problem, or a single status line.
     pub lines: Vec<String>,
     pub paused: bool,
 }
@@ -59,7 +60,7 @@ impl TrayModel {
     pub fn starting() -> Self {
         Self::build(
             &[],
-            None,
+            &[],
             false,
             false,
             Thresholds {
@@ -72,7 +73,7 @@ impl TrayModel {
     pub fn from_state(state: &State) -> Self {
         Self::build(
             &state.devices,
-            state.error.as_deref(),
+            &state.problems,
             state.has_read,
             state.monitor.paused_until().is_some(),
             state.settings.thresholds(),
@@ -81,27 +82,26 @@ impl TrayModel {
 
     fn build(
         devices: &[DeviceView],
-        error: Option<&str>,
+        problems: &[Problem],
         has_read: bool,
         paused: bool,
         th: Thresholds,
     ) -> Self {
-        let lines: Vec<String> = if let Some(error) = error {
-            vec![error.to_owned()]
-        } else if !has_read {
+        let lines: Vec<String> = if !has_read {
             vec!["Checking devices…".to_owned()]
-        } else if devices.is_empty() {
-            vec!["No devices are reporting a battery level".to_owned()]
+        } else if devices.is_empty() && problems.is_empty() {
+            vec!["No devices found".to_owned()]
         } else {
-            devices.iter().map(device_line).collect()
+            // A failing source doesn't hide the devices of the others.
+            devices
+                .iter()
+                .map(device_line)
+                .chain(problems.iter().map(|p| p.message.clone()))
+                .collect()
         };
 
         let lowest = devices.iter().filter_map(|d| d.effective).min();
-        let icon = if error.is_some() {
-            IconKey::UNKNOWN
-        } else {
-            IconKey::new(lowest, th)
-        };
+        let icon = IconKey::new(lowest, th);
 
         let mut tooltip_lines = vec![crate::APP_NAME.to_owned()];
         if paused {
@@ -117,11 +117,13 @@ impl TrayModel {
     }
 }
 
-/// "Mouse — 18 %", or "Speaker — no battery level".
+/// "Mouse — 18 %", "MX Keys — Low" for a level reported as a word, or just the name.
 fn device_line(view: &DeviceView) -> String {
-    match view.effective {
-        Some(level) => format!("{} — {level} %", view.device.name),
-        None => format!("{} — no battery level", view.device.name),
+    let name = &view.device.name;
+    match (view.device.coarse, view.effective) {
+        (Some(coarse), _) => format!("{name} — {}", coarse.word()),
+        (None, Some(level)) => format!("{name} — {level} %"),
+        (None, None) => name.clone(),
     }
 }
 
@@ -415,7 +417,8 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Device;
+    use crate::backends::SourceKind;
+    use crate::model::{Coarse, Device};
     use crate::tray_icon_render::IconColor;
 
     const TH: Thresholds = Thresholds {
@@ -434,18 +437,14 @@ mod tests {
             view("Keyboard", Some(72)),
             view("Speaker", None),
         ];
-        let model = TrayModel::build(&devices, None, true, false, TH);
+        let model = TrayModel::build(&devices, &[], true, false, TH);
         assert_eq!(
             model.menu.lines,
-            [
-                "Mouse — 18 %",
-                "Keyboard — 72 %",
-                "Speaker — no battery level"
-            ]
+            ["Mouse — 18 %", "Keyboard — 72 %", "Speaker"]
         );
         assert_eq!(
             model.tooltip,
-            "Plug Me Maybe\nMouse — 18 %\nKeyboard — 72 %\nSpeaker — no battery level"
+            "Plug Me Maybe\nMouse — 18 %\nKeyboard — 72 %\nSpeaker"
         );
         assert_eq!(
             model.icon,
@@ -462,26 +461,55 @@ mod tests {
         assert_eq!(starting.menu.lines, ["Checking devices…"]);
         assert_eq!(starting.icon, IconKey::UNKNOWN);
 
-        let empty = TrayModel::build(&[], None, true, false, TH);
-        assert_eq!(
-            empty.menu.lines,
-            ["No devices are reporting a battery level"]
-        );
+        let empty = TrayModel::build(&[], &[], true, false, TH);
+        assert_eq!(empty.menu.lines, ["No devices found"]);
         assert_eq!(empty.icon, IconKey::UNKNOWN);
     }
 
+    fn problem(message: &str) -> Problem {
+        Problem {
+            source: SourceKind::Bluetooth,
+            message: message.into(),
+        }
+    }
+
     #[test]
-    fn error_replaces_devices_and_greys_the_icon() {
+    fn problems_follow_the_devices() {
         let model = TrayModel::build(
             &[view("Mouse", Some(5))],
-            Some("Bluetooth service not available"),
+            &[problem("Bluetooth service not available")],
             true,
             false,
             TH,
         );
-        assert_eq!(model.menu.lines, ["Bluetooth service not available"]);
-        assert_eq!(model.icon, IconKey::UNKNOWN);
+        assert_eq!(
+            model.menu.lines,
+            ["Mouse — 5 %", "Bluetooth service not available"]
+        );
+        assert_eq!(
+            model.icon,
+            IconKey {
+                fill: 5,
+                color: IconColor::Critical
+            }
+        );
         assert!(model.tooltip.ends_with("Bluetooth service not available"));
+    }
+
+    #[test]
+    fn a_failure_without_devices_greys_the_icon() {
+        let model = TrayModel::build(&[], &[problem("Bluetooth is off")], true, false, TH);
+        assert_eq!(model.menu.lines, ["Bluetooth is off"]);
+        assert_eq!(model.icon, IconKey::UNKNOWN);
+    }
+
+    #[test]
+    fn a_coarse_level_shows_its_word() {
+        let device = Device::new("k", "MX Keys", None, "test")
+            .coarse(Coarse::Low)
+            .resolve_coarse(TH);
+        let model = TrayModel::build(&[DeviceView::new(device, TH, None)], &[], true, false, TH);
+        assert_eq!(model.menu.lines, ["MX Keys — Low"]);
     }
 
     #[test]
@@ -491,7 +519,7 @@ mod tests {
             view("Kb", Some(70)),
             view("Mouse", Some(8)),
         ];
-        let model = TrayModel::build(&devices, None, true, false, TH);
+        let model = TrayModel::build(&devices, &[], true, false, TH);
         assert_eq!(
             model.icon,
             IconKey {
@@ -503,15 +531,15 @@ mod tests {
 
     #[test]
     fn paused_state_shows_in_tooltip_and_menu() {
-        let model = TrayModel::build(&[view("Mouse", Some(50))], None, true, true, TH);
+        let model = TrayModel::build(&[view("Mouse", Some(50))], &[], true, true, TH);
         assert!(model.menu.paused);
         assert_eq!(model.tooltip, "Plug Me Maybe\nAlerts paused\nMouse — 50 %");
     }
 
     #[test]
     fn unchanged_state_gives_an_equal_model() {
-        let a = TrayModel::build(&[view("Mouse", Some(50))], None, true, false, TH);
-        let b = TrayModel::build(&[view("Mouse", Some(50))], None, true, false, TH);
+        let a = TrayModel::build(&[view("Mouse", Some(50))], &[], true, false, TH);
+        let b = TrayModel::build(&[view("Mouse", Some(50))], &[], true, false, TH);
         assert_eq!(a, b);
     }
 

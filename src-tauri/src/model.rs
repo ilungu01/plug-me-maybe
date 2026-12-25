@@ -1,9 +1,9 @@
 //! Plain data shared by the backends, the monitor, the tray and the frontend.
 //!
 //! Everything the frontend sees is serialized with camelCase keys; `ui/shared.js`
-//! (phase 4) mirrors these shapes.
+//! mirrors these shapes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -13,16 +13,107 @@ use crate::monitor::format_time_left;
 /// switch the earbuds off, so it must not trigger alerts.
 pub const CASE_COMPONENT: &str = "Case";
 
-/// One Bluetooth device as reported by a backend.
+/// How a device is connected. The order is the order of the sections: USB first, the
+/// order the user named them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    Usb,
+    Bluetooth,
+}
+
+/// What a device is. A device can be several things (a webcam with a microphone);
+/// the order here is the order they are listed in. `ui/shared.js` has the labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Mouse,
+    Keyboard,
+    Keypad,
+    Touchpad,
+    PenTablet,
+    Gamepad,
+    Joystick,
+    Remote,
+    Headset,
+    Headphones,
+    Earbuds,
+    Speaker,
+    Microphone,
+    Audio,
+    Webcam,
+    Camera,
+    Storage,
+    Printer,
+    Scanner,
+    Phone,
+    Computer,
+    Watch,
+    NetworkAdapter,
+    SecurityKey,
+    CardReader,
+    Serial,
+    Display,
+}
+
+/// A battery level reported only as a word, not a percentage (Linux
+/// `capacity_level`, used by some Logitech devices).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Coarse {
+    Critical,
+    Low,
+    Normal,
+    High,
+    Full,
+}
+
+impl Coarse {
+    /// The percentage the monitor and the order use for it. The device's own "Low" and
+    /// "Critical" land exactly on the user's thresholds, so they raise the alerts
+    /// whatever the thresholds are; the other words never do (PLAN §3.1).
+    pub fn percent(self, th: Thresholds) -> u8 {
+        match self {
+            Self::Critical => th.critical,
+            Self::Low => th.low,
+            Self::Normal | Self::High | Self::Full => 100,
+        }
+    }
+
+    /// "Critical", "Low", "Normal", "High" or "Full".
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Critical => "Critical",
+            Self::Low => "Low",
+            Self::Normal => "Normal",
+            Self::High => "High",
+            Self::Full => "Full",
+        }
+    }
+}
+
+/// One device as a source reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
-    /// Stable id. The MAC address (`AA:BB:CC:DD:EE:FF`) where the OS exposes it, so
-    /// the same physical device merges across sources.
+    /// Stable id: it keys the monitor's state and the alert card's window label. The
+    /// MAC address (`AA:BB:CC:DD:EE:FF`) where the OS exposes it, so the same device
+    /// merges across sources. PLAN §3.1 lists the other forms; none holds a serial.
     pub id: String,
+    /// The name the OS shows for it.
     pub name: String,
+    pub transport: Transport,
+    /// What it is, in [`Kind`] order without duplicates; empty when unknown.
+    pub kinds: Vec<Kind>,
+    /// A wireless receiver (dongle).
+    pub receiver: bool,
+    /// The receiver it connects through: that device's id, or a `usb:VVVV:PPPP` hint
+    /// that the merge resolves to the first listed USB device with that VID:PID.
+    pub parent: Option<String>,
     /// Main battery level in percent, if the device reports one.
     pub battery: Option<u8>,
+    /// A level reported only as a word; only when there is no percentage.
+    pub coarse: Option<Coarse>,
     /// Named sub-batteries, e.g. `Left`, `Right`, `Case` for earbuds.
     pub components: BTreeMap<String, u8>,
     /// Which backend produced it (`bluez`, `windows`, `hedgehog-case`, `iokit`, `demo`, …).
@@ -30,6 +121,7 @@ pub struct Device {
 }
 
 impl Device {
+    /// A Bluetooth device with no kinds yet; the builder methods below add the rest.
     pub fn new(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -39,15 +131,69 @@ impl Device {
         Self {
             id: id.into(),
             name: name.into(),
+            transport: Transport::Bluetooth,
+            kinds: Vec::new(),
+            receiver: false,
+            parent: None,
             battery,
+            coarse: None,
             components: BTreeMap::new(),
             source,
         }
     }
 
+    /// Connected over USB (or through a USB receiver) rather than Bluetooth.
+    pub fn usb(mut self) -> Self {
+        self.transport = Transport::Usb;
+        self
+    }
+
+    /// Adds a kind.
+    pub fn kind(self, kind: Kind) -> Self {
+        self.kinds([kind])
+    }
+
+    /// Adds kinds, keeping [`Kind`] order without duplicates.
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = Kind>) -> Self {
+        self.kinds.extend(kinds);
+        self.kinds.sort_unstable();
+        self.kinds.dedup();
+        self
+    }
+
+    /// A wireless receiver (dongle).
+    pub fn receiver(mut self) -> Self {
+        self.receiver = true;
+        self
+    }
+
+    /// Connects through the receiver with this id (or `usb:VVVV:PPPP` hint).
+    pub fn parent(mut self, id: impl Into<String>) -> Self {
+        self.parent = Some(id.into());
+        self
+    }
+
+    /// A level reported only as a word.
+    pub fn coarse(mut self, level: Coarse) -> Self {
+        self.coarse = Some(level);
+        self
+    }
+
     /// Builder-style helper to add a component level.
     pub fn with_component(mut self, name: impl Into<String>, level: u8) -> Self {
         self.components.insert(name.into(), level);
+        self
+    }
+
+    /// Turns a coarse level into a percentage with [`Coarse::percent`], so the monitor
+    /// and the order treat it like any other level. A real percentage wins: the word
+    /// is then dropped.
+    pub fn resolve_coarse(mut self, th: Thresholds) -> Self {
+        match (self.battery, self.coarse) {
+            (Some(_), Some(_)) => self.coarse = None,
+            (None, Some(coarse)) => self.battery = Some(coarse.percent(th)),
+            _ => {}
+        }
         self
     }
 
@@ -104,6 +250,9 @@ pub struct Alert {
     pub level: Level,
     /// The effective battery level that triggered the alert.
     pub battery: u8,
+    /// Set when the device reports its level only as a word: `battery` then comes from
+    /// the thresholds, so the wording leaves the number out.
+    pub coarse: Option<Coarse>,
     /// Estimated minutes until the device switches off, if an estimate exists.
     pub minutes_left: Option<f64>,
 }
@@ -118,21 +267,28 @@ impl Alert {
 
     /// "MX Master: 18 % — battery is getting low." or, when critical,
     /// "MX Master: 8 % — plug it in now. It will switch off in about 12 min."
+    /// Without a number: "MX Keys: the battery is getting low." or
+    /// "MX Keys: the battery is almost empty — plug it in now."
     pub fn notification_body(&self) -> String {
+        let name = &self.device_name;
+        if self.coarse.is_some() {
+            return match self.level {
+                Level::Critical => format!("{name}: the battery is almost empty — plug it in now."),
+                Level::Low | Level::Ok => format!("{name}: the battery is getting low."),
+            };
+        }
         match self.level {
             Level::Critical => match self.minutes_left {
                 Some(minutes) => format!(
-                    "{}: {} % — plug it in now. It will switch off in {}.",
-                    self.device_name,
+                    "{name}: {} % — plug it in now. It will switch off in {}.",
                     self.battery,
                     format_time_left(minutes)
                 ),
-                None => format!("{}: {} % — plug it in now.", self.device_name, self.battery),
+                None => format!("{name}: {} % — plug it in now.", self.battery),
             },
-            Level::Low | Level::Ok => format!(
-                "{}: {} % — battery is getting low.",
-                self.device_name, self.battery
-            ),
+            Level::Low | Level::Ok => {
+                format!("{name}: {} % — battery is getting low.", self.battery)
+            }
         }
     }
 
@@ -142,16 +298,19 @@ impl Alert {
     }
 
     /// "8 % left. It will switch off in about 12 min. Plug it in now." or, without an
-    /// estimate, "8 % left. It will switch off soon. Plug it in now."
+    /// estimate, "8 % left. It will switch off soon. Plug it in now." Without a number:
+    /// "The battery is almost empty. It will switch off soon. Plug it in now."
     pub fn card_message(&self) -> String {
         let when = self.minutes_left.map_or_else(
             || "soon".to_owned(),
             |m| format!("in {}", format_time_left(m)),
         );
-        format!(
-            "{} % left. It will switch off {when}. Plug it in now.",
-            self.battery
-        )
+        let left = if self.coarse.is_some() {
+            "The battery is almost empty".to_owned()
+        } else {
+            format!("{} % left", self.battery)
+        };
+        format!("{left}. It will switch off {when}. Plug it in now.")
     }
 }
 
@@ -191,6 +350,8 @@ pub struct DeviceView {
     pub level: Option<Level>,
     /// Whole minutes until it switches off, once an estimate exists.
     pub minutes_left: Option<f64>,
+    /// 1 for a device listed under its receiver, else 0. Set by [`sort_for_display`].
+    pub depth: u8,
 }
 
 impl DeviceView {
@@ -200,23 +361,65 @@ impl DeviceView {
             level: effective.map(|b| th.level(b)),
             effective,
             minutes_left: minutes_left.map(f64::round),
+            depth: 0,
             device,
         }
     }
 }
 
-/// Lowest effective level first, devices without a level last, then by name.
-pub fn sort_lowest_first(views: &mut [DeviceView]) {
-    views.sort_by(|a, b| {
-        let key = |v: &DeviceView| {
-            (
-                v.effective.is_none(),
-                v.effective,
-                v.device.name.to_lowercase(),
-            )
-        };
-        key(a).cmp(&key(b))
+/// The order devices are listed in (PLAN §3.1): the USB section, then Bluetooth; in
+/// each, the lowest battery first, then the devices without a level, ties by name
+/// (ignoring case), then id. A receiver and the devices behind it stay together,
+/// placed by the lowest level among them; those devices follow it with `depth` 1, in
+/// the same order. A device whose receiver isn't listed (or is itself behind a
+/// receiver) is listed on its own, in its own section.
+pub fn sort_for_display(views: Vec<DeviceView>) -> Vec<DeviceView> {
+    // Only a device that isn't behind a receiver itself can have devices behind it.
+    let roots: HashSet<String> = views
+        .iter()
+        .filter(|v| v.device.parent.is_none())
+        .map(|v| v.device.id.clone())
+        .collect();
+    let mut groups: Vec<(DeviceView, Vec<DeviceView>)> = Vec::new();
+    let mut behind: HashMap<String, Vec<DeviceView>> = HashMap::new();
+    for view in views {
+        match view.device.parent.clone() {
+            Some(parent) if roots.contains(&parent) => behind.entry(parent).or_default().push(view),
+            _ => groups.push((view, Vec::new())),
+        }
+    }
+    for (top, children) in &mut groups {
+        if let Some(mut found) = behind.remove(&top.device.id) {
+            found.sort_by_cached_key(|v| order_key(v.effective, v));
+            for child in &mut found {
+                child.depth = 1;
+            }
+            *children = found;
+        }
+    }
+
+    groups.sort_by_cached_key(|(top, children)| {
+        let lowest = children
+            .iter()
+            .filter_map(|v| v.effective)
+            .chain(top.effective)
+            .min();
+        (top.device.transport, order_key(lowest, top))
     });
+    groups
+        .into_iter()
+        .flat_map(|(top, children)| std::iter::once(top).chain(children))
+        .collect()
+}
+
+/// Lowest level first, no level last, then name (ignoring case), then id.
+fn order_key(level: Option<u8>, view: &DeviceView) -> (bool, Option<u8>, String, String) {
+    (
+        level.is_none(),
+        level,
+        view.device.name.to_lowercase(),
+        view.device.id.clone(),
+    )
 }
 
 #[cfg(test)]
@@ -229,6 +432,7 @@ mod tests {
             device_name: "MX Master".into(),
             level,
             battery,
+            coarse: None,
             minutes_left,
         }
     }
@@ -278,6 +482,32 @@ mod tests {
     }
 
     #[test]
+    fn coarse_alerts_leave_the_number_out() {
+        let low = Alert {
+            coarse: Some(Coarse::Low),
+            ..alert(Level::Low, 20, None)
+        };
+        assert_eq!(low.notification_title(), "Battery low");
+        assert_eq!(
+            low.notification_body(),
+            "MX Master: the battery is getting low."
+        );
+
+        let critical = Alert {
+            coarse: Some(Coarse::Critical),
+            ..alert(Level::Critical, 10, None)
+        };
+        assert_eq!(
+            critical.notification_body(),
+            "MX Master: the battery is almost empty — plug it in now."
+        );
+        assert_eq!(
+            critical.card_message(),
+            "The battery is almost empty. It will switch off soon. Plug it in now."
+        );
+    }
+
+    #[test]
     fn alert_card_carries_the_wording() {
         let card = AlertCard::from(&alert(Level::Critical, 8, None));
         let json = serde_json::to_value(&card).unwrap();
@@ -296,6 +526,7 @@ mod tests {
         assert_eq!(view.effective, Some(18));
         assert_eq!(view.level, Some(Level::Low));
         assert_eq!(view.minutes_left, Some(54.0));
+        assert_eq!(view.depth, 0);
 
         let unknown = DeviceView::new(Device::new("b", "Speaker", None, "test"), TH, None);
         assert_eq!((unknown.effective, unknown.level), (None, None));
@@ -303,29 +534,193 @@ mod tests {
 
     #[test]
     fn device_view_serializes_flat() {
-        let view = DeviceView::new(Device::new("a", "Mouse", Some(18), "test"), TH, None);
-        let json = serde_json::to_value(&view).unwrap();
+        let device = Device::new("a", "Mouse", Some(18), "test")
+            .usb()
+            .kind(Kind::Mouse)
+            .parent("r");
+        let json = serde_json::to_value(DeviceView::new(device, TH, None)).unwrap();
         assert_eq!(json["id"], "a");
         assert_eq!(json["name"], "Mouse");
+        assert_eq!(json["transport"], "usb");
+        assert_eq!(json["kinds"], serde_json::json!(["mouse"]));
+        assert_eq!(json["receiver"], false);
+        assert_eq!(json["parent"], "r");
+        assert!(json["coarse"].is_null());
         assert_eq!(json["effective"], 18);
         assert_eq!(json["level"], "low");
+        assert_eq!(json["depth"], 0);
+    }
+
+    #[test]
+    fn kinds_serialize_in_camel_case() {
+        // ui/shared.js's KIND_LABELS uses these names.
+        let all = [
+            (Kind::Mouse, "mouse"),
+            (Kind::PenTablet, "penTablet"),
+            (Kind::NetworkAdapter, "networkAdapter"),
+            (Kind::SecurityKey, "securityKey"),
+            (Kind::CardReader, "cardReader"),
+        ];
+        for (kind, name) in all {
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+        }
+        assert_eq!(serde_json::to_value(Coarse::Normal).unwrap(), "normal");
+        assert_eq!(
+            serde_json::to_value(Transport::Bluetooth).unwrap(),
+            "bluetooth"
+        );
+    }
+
+    #[test]
+    fn builders_set_the_new_fields() {
+        let d = Device::new("r", "USB Receiver", None, "test")
+            .usb()
+            .receiver()
+            .kinds([Kind::Keyboard, Kind::Mouse, Kind::Keyboard])
+            .kind(Kind::Mouse);
+        assert_eq!(d.transport, Transport::Usb);
+        assert!(d.receiver);
+        assert_eq!(d.kinds, [Kind::Mouse, Kind::Keyboard]);
+        assert_eq!(d.parent, None);
+
+        let plain = Device::new("a", "Mouse", None, "test");
+        assert_eq!(plain.transport, Transport::Bluetooth);
+        assert!(plain.kinds.is_empty() && !plain.receiver && plain.coarse.is_none());
+    }
+
+    #[test]
+    fn coarse_levels_land_on_the_thresholds() {
+        let th = Thresholds {
+            low: 35,
+            critical: 12,
+        };
+        assert_eq!(Coarse::Critical.percent(th), 12);
+        assert_eq!(Coarse::Low.percent(th), 35);
+        for word in [Coarse::Normal, Coarse::High, Coarse::Full] {
+            assert_eq!(word.percent(th), 100);
+        }
+        assert_eq!(th.level(Coarse::Low.percent(th)), Level::Low);
+        assert_eq!(th.level(Coarse::Critical.percent(th)), Level::Critical);
+    }
+
+    #[test]
+    fn resolving_a_coarse_level_fills_the_battery() {
+        let d = Device::new("k", "Keyboard", None, "test")
+            .coarse(Coarse::Low)
+            .resolve_coarse(TH);
+        assert_eq!((d.battery, d.coarse), (Some(20), Some(Coarse::Low)));
+
+        // A real percentage wins over the word.
+        let both = Device::new("k", "Keyboard", Some(64), "test")
+            .coarse(Coarse::Low)
+            .resolve_coarse(TH);
+        assert_eq!((both.battery, both.coarse), (Some(64), None));
+
+        let neither = Device::new("s", "Speaker", None, "test").resolve_coarse(TH);
+        assert_eq!((neither.battery, neither.coarse), (None, None));
+    }
+
+    fn view(id: &str, name: &str, battery: Option<u8>) -> DeviceView {
+        DeviceView::new(Device::new(id, name, battery, "test"), TH, None)
+    }
+
+    fn usb_view(device: Device) -> DeviceView {
+        DeviceView::new(device.usb(), TH, None)
+    }
+
+    fn order(views: &[DeviceView]) -> Vec<(&str, u8)> {
+        views
+            .iter()
+            .map(|v| (v.device.id.as_str(), v.depth))
+            .collect()
     }
 
     #[test]
     fn sorts_lowest_first_with_unknown_last() {
-        let view = |id: &str, name: &str, b: Option<u8>| {
-            DeviceView::new(Device::new(id, name, b, "test"), TH, None)
-        };
-        let mut views = vec![
+        let views = vec![
             view("1", "Speaker", None),
             view("2", "keyboard", Some(72)),
             view("3", "Mouse", Some(18)),
             view("4", "Alpha", Some(72)),
             view("5", "Amp", None),
         ];
-        sort_lowest_first(&mut views);
-        let ids: Vec<_> = views.iter().map(|v| v.device.id.as_str()).collect();
+        let ids: Vec<_> = sort_for_display(views)
+            .into_iter()
+            .map(|v| v.device.id)
+            .collect();
         assert_eq!(ids, ["3", "4", "2", "5", "1"]);
+    }
+
+    #[test]
+    fn usb_comes_before_bluetooth() {
+        let views = vec![
+            view("bt-low", "Earbuds", Some(5)),
+            usb_view(Device::new("usb-none", "Webcam", None, "test")),
+            usb_view(Device::new("usb-full", "Headset", Some(90), "test")),
+        ];
+        assert_eq!(
+            order(&sort_for_display(views)),
+            [("usb-full", 0), ("usb-none", 0), ("bt-low", 0)]
+        );
+    }
+
+    #[test]
+    fn equal_names_fall_back_to_the_id() {
+        let views = vec![view("b", "Mouse", Some(50)), view("a", "mouse", Some(50))];
+        assert_eq!(order(&sort_for_display(views)), [("a", 0), ("b", 0)]);
+    }
+
+    #[test]
+    fn receivers_keep_their_devices_and_move_with_the_lowest() {
+        let views = vec![
+            usb_view(Device::new("kb", "USB Keyboard", Some(40), "test")),
+            usb_view(Device::new("r", "USB Receiver", None, "test").receiver()),
+            usb_view(Device::new("m", "Travel Mouse", Some(30), "test").parent("r")),
+            usb_view(Device::new("k", "Wireless Keyboard", Some(12), "test").parent("r")),
+            usb_view(Device::new("cam", "Webcam", None, "test")),
+        ];
+        // The receiver's group is placed by its lowest device (12), ahead of the
+        // keyboard at 40; inside it, the lowest first.
+        assert_eq!(
+            order(&sort_for_display(views)),
+            [("r", 0), ("k", 1), ("m", 1), ("kb", 0), ("cam", 0)]
+        );
+    }
+
+    #[test]
+    fn devices_behind_a_receiver_follow_it_into_its_section() {
+        // A Bluetooth-flagged device behind a USB receiver is listed under it.
+        let views = vec![
+            view("bt", "Speaker", Some(50)),
+            view("child", "Mouse", Some(60)).tap_parent("r"),
+            usb_view(Device::new("r", "Receiver", None, "test").receiver()),
+        ];
+        assert_eq!(
+            order(&sort_for_display(views)),
+            [("r", 0), ("child", 1), ("bt", 0)]
+        );
+    }
+
+    #[test]
+    fn orphans_are_listed_on_their_own() {
+        let views = vec![
+            view("lost", "Mouse", Some(60)).tap_parent("gone"),
+            view("a", "Alpha", Some(10)),
+            view("deep", "Deep", Some(5)).tap_parent("lost"),
+        ];
+        // "lost" has a parent that isn't listed, so it is top-level; "deep" sits behind
+        // a device that is itself behind a receiver, so it is top-level too.
+        assert_eq!(
+            order(&sort_for_display(views)),
+            [("deep", 0), ("a", 0), ("lost", 0)]
+        );
+    }
+
+    impl DeviceView {
+        fn tap_parent(mut self, id: &str) -> Self {
+            self.device.parent = Some(id.to_owned());
+            self
+        }
     }
 
     const TH: Thresholds = Thresholds {
@@ -392,6 +787,7 @@ mod tests {
             device_name: "Mouse".into(),
             level: Level::Critical,
             battery: 8,
+            coarse: None,
             minutes_left: None,
         };
         let json = serde_json::to_value(&alert).unwrap();

@@ -175,7 +175,7 @@ mod dbus {
         BATTERY_IFACE, DEVICE_IFACE, NOT_AVAILABLE, Objects, Prop, Signal, parse_devices,
         triggers_reread,
     };
-    use crate::backends::{Backend, ReadRequest};
+    use crate::backends::{Backend, ReadRequest, SourceRead};
     use crate::model::Device;
 
     const BLUEZ: &str = "org.bluez";
@@ -240,10 +240,12 @@ mod dbus {
     }
 
     impl Backend for BluezBackend {
-        fn read(&self, _request: &ReadRequest) -> anyhow::Result<Vec<Device>> {
-            // Runs on a blocking thread (see service::tick), where blocking on the
+        fn read(&self, _request: &ReadRequest) -> SourceRead {
+            // Runs on its own reader thread (see Sources::read), where blocking on the
             // async runtime is allowed.
-            tauri::async_runtime::handle().block_on(self.read_async())
+            tauri::async_runtime::handle()
+                .block_on(self.read_async())
+                .into()
         }
 
         fn subscribe(&self) -> Option<mpsc::Receiver<()>> {

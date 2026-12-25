@@ -566,3 +566,51 @@ to the current `PLAN.md`.
   - It costs room: a failing read writes up to about 130 report lines (about 9 KB). In the first
     log 2 reads of 93 failed, which would be about 15 a day. At that rate the file lasts about one
     to two weeks instead of four.
+
+## Device list, phase 1: model and sources
+- **The v1 baseline was measured first**, on the development Mac (`docs/PERFORMANCE.md`): a 14.2 MB
+  physical footprint at idle, 0.02 s of CPU in 5 minutes, no child processes, 15 threads. Windows
+  and Linux are for the user to measure.
+- **Kinds serialize in camelCase** (`penTablet`, `networkAdapter`), not all lowercase as §3.1
+  says, so the names of several words stay readable. `ui/shared.js` has `KIND_LABELS` keyed by
+  these names, and a test pins them.
+- **Levels reported only as a word (`Coarse`):**
+  - `State::apply` turns the word into a % with the user's thresholds
+    (`Device::resolve_coarse`). A device that reports both keeps the % and drops the word.
+  - The monitor keeps no history for them, so they never get a time-left estimate.
+  - Their alerts leave the number out, since it would only be the threshold: "MX Keys: the
+    battery is getting low." and "MX Keys: the battery is almost empty — plug it in now." The
+    card says "The battery is almost empty. It will switch off soon. Plug it in now." `Alert`
+    gained a `coarse` field for this; the plan didn't give the wording.
+- **Order:** `sort_for_display`, as in §3.1 (the user chose the lowest battery first, inside the
+  USB and Bluetooth sections). Only one level of nesting: a device behind a device that is itself
+  behind a receiver is listed on its own.
+- **Sources:**
+  - Each source runs on its own named thread (`read-usb`, `read-bluetooth`, `read-demo`), even
+    when it's the only one. A panic (debug builds) becomes that source's problem, "The device
+    reader stopped unexpectedly." If no thread can be started, the source is read on the calling
+    thread.
+  - If the blocking task itself fails, every source gets the same problem (`Reading::failed`).
+  - `Sources::subscribe` passes a single source's channel through as is. With several, small
+    tasks on the async runtime forward into one channel of capacity 1, and stop once the service
+    has gone.
+  - The backends were converted mechanically: an error is one problem with no devices. On
+    Windows, a failed Bluetooth read now shows the problem *and* keeps the HyperX mouse; v1 showed
+    the mouse and only logged the error. A failed macOS `system_profiler` run is still only
+    printed; phase 8 makes it a problem.
+- **Tray, until phase 4:** problem lines follow the device lines. A device without a level is
+  just its name (v1's "— no battery level" would now be on most lines), and a level reported as a
+  word shows the word. With no devices and no problems the menu says "No devices found". The icon
+  follows the lowest level whatever the problems, so it's grey only when no device has a level.
+- **The old window, until phase 2:**
+  - problems are listed in the banner, one per line;
+  - the list is labelled "Devices", and the empty text is "No devices found.";
+  - names carry their kinds, e.g. "HD Webcam (webcam, microphone)" and "USB Receiver (mouse or
+    keyboard)", and receivers say "Wireless receiver" in the detail line;
+  - devices behind a receiver are indented under it;
+  - a level reported as a word shows as the tag, with no % or bar, and a device without a level
+    has no bar.
+- **Demo ids:** the USB devices use the plan's USB form with a made-up vendor DE00
+  (`usb:DE00:0002@1-2`), and the devices behind the receiver use the Linux form
+  (`usb:DE00:0003@1-3/1:4082`). The webcam has a microphone too, to show a device with two kinds.
+- `monitor.rs` now cites `docs/PLAN-v1.md` §1 for the alert rules.

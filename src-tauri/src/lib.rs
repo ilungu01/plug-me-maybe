@@ -23,8 +23,7 @@ use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, RunEvent};
 
-use crate::backends::Backend;
-use crate::backends::demo::DemoBackend;
+use crate::backends::Sources;
 use crate::monitor::{Monitor, ScaledClock, SystemClock};
 use crate::service::{AppState, State};
 
@@ -146,16 +145,15 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .map(settings::load)
         .unwrap_or_default();
 
-    let (backend, monitor, mut interval): (Arc<dyn Backend>, Monitor, Option<Duration>) =
-        if args.demo {
-            (
-                Arc::new(DemoBackend::new()),
-                Monitor::new(ScaledClock::new(DEMO_TIME_FACTOR)),
-                Some(service::DEMO_INTERVAL),
-            )
-        } else {
-            (backends::platform(), Monitor::new(SystemClock), None)
-        };
+    let (sources, monitor, mut interval): (Sources, Monitor, Option<Duration>) = if args.demo {
+        (
+            Sources::demo(),
+            Monitor::new(ScaledClock::new(DEMO_TIME_FACTOR)),
+            Some(service::DEMO_INTERVAL),
+        )
+    } else {
+        (backends::platform(), Monitor::new(SystemClock), None)
+    };
     if let Some(secs) = args.interval {
         interval = Some(Duration::from_secs(secs.into()));
     }
@@ -174,7 +172,7 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         NO_TRAY.store(true, Ordering::Relaxed);
         windows_ui::open_main(app.handle());
     }
-    service::start(app.handle().clone(), backend, refresh_rx);
+    service::start(app.handle().clone(), Arc::new(sources), refresh_rx);
     Ok(())
 }
 

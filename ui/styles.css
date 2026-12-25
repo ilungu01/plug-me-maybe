@@ -128,6 +128,8 @@ main {
   border-radius: 8px;
   padding: 10px 12px;
   margin-bottom: 12px;
+  /* One line per problem. */
+  white-space: pre-line;
 }
 
 /* ---- devices ---- */
@@ -147,11 +149,19 @@ main {
   padding: 10px 12px;
 }
 
+/* A device behind a receiver, listed right after it. */
+.device.child {
+  margin-left: 20px;
+}
+
 .device-top {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+}
+
+.device-top + .bar {
+  margin-top: 6px;
 }
 
 .name {

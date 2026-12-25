@@ -11,13 +11,18 @@ export const EVENTS = Object.freeze({
 
 /**
  * @typedef {'ok' | 'low' | 'critical'} Level
- * @typedef {{ id: string, name: string, battery: number | null,
- *             components: Record<string, number>, source: string,
+ * @typedef {'usb' | 'bluetooth'} Transport
+ * @typedef {keyof typeof KIND_LABELS} Kind
+ * @typedef {'critical' | 'low' | 'normal' | 'high' | 'full'} Coarse
+ * @typedef {{ id: string, name: string, transport: Transport, kinds: Kind[],
+ *             receiver: boolean, parent: string | null, battery: number | null,
+ *             coarse: Coarse | null, components: Record<string, number>, source: string,
  *             effective: number | null, level: Level | null,
- *             minutesLeft: number | null }} DeviceView
+ *             minutesLeft: number | null, depth: number }} DeviceView
+ * @typedef {{ source: 'usb' | 'bluetooth' | 'demo', message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
  *             notifications: boolean, popup: boolean, macosSystemProfiler: boolean }} Settings
- * @typedef {{ devices: DeviceView[], settings: Settings, error: string | null,
+ * @typedef {{ devices: DeviceView[], settings: Settings, problems: Problem[],
  *             hasRead: boolean, paused: boolean, demo: boolean,
  *             platform: string }} Snapshot
  * @typedef {{ deviceId: string, level: Level, battery: number,
@@ -103,4 +108,46 @@ export function levelLabel(/** @type {Level | null} */ level) {
 /** CSS class for a level; `level-unknown` when there is no data. */
 export function levelClass(/** @type {Level | null} */ level) {
   return `level-${level ?? 'unknown'}`;
+}
+
+/** What each kind is called, keyed by the names Rust serializes (model::Kind, PLAN §6). */
+export const KIND_LABELS = Object.freeze({
+  mouse: 'mouse',
+  keyboard: 'keyboard',
+  keypad: 'keypad',
+  touchpad: 'touchpad',
+  penTablet: 'pen tablet',
+  gamepad: 'game controller',
+  joystick: 'joystick',
+  remote: 'remote',
+  headset: 'headset',
+  headphones: 'headphones',
+  earbuds: 'earbuds',
+  speaker: 'speaker',
+  microphone: 'microphone',
+  audio: 'audio',
+  webcam: 'webcam',
+  camera: 'camera',
+  storage: 'storage',
+  printer: 'printer',
+  scanner: 'scanner',
+  phone: 'phone',
+  computer: 'computer',
+  watch: 'watch',
+  networkAdapter: 'network adapter',
+  securityKey: 'security key',
+  cardReader: 'card reader',
+  serial: 'serial device',
+  display: 'display',
+});
+
+/** "webcam, microphone"; a receiver can carry either, so "mouse or keyboard"; "" when unknown. */
+export function kindsText(/** @type {DeviceView} */ device) {
+  const labels = device.kinds.map((kind) => KIND_LABELS[kind] ?? kind);
+  return labels.join(device.receiver ? ' or ' : ', ');
+}
+
+/** "Low", "Normal", … for a level reported only as a word. */
+export function coarseLabel(/** @type {Coarse} */ coarse) {
+  return coarse.charAt(0).toUpperCase() + coarse.slice(1);
 }

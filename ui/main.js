@@ -2,8 +2,10 @@
 import {
   LIMITS,
   api,
+  coarseLabel,
   detailLine,
   formatPercent,
+  kindsText,
   levelClass,
   levelLabel,
   onDevicesUpdated,
@@ -35,16 +37,17 @@ function render(snapshot) {
 /** @param {import('./shared.js').Snapshot} s */
 function renderStatus(s) {
   let text;
-  if (s.error) text = 'Couldn’t read battery levels';
-  else if (!s.hasRead) text = 'Checking devices…';
+  if (!s.hasRead) text = 'Checking devices…';
+  else if (s.problems.length > 0 && s.devices.length === 0) text = 'Couldn’t read devices';
   else text = s.devices.length === 1 ? '1 device' : `${s.devices.length} devices`;
   if (s.paused) text += ' · alerts paused';
   if (s.demo) text += ' · demo mode';
   // A live region: only touch it when the text changes, so it isn't re-announced.
   if (els.status.textContent !== text) els.status.textContent = text;
 
-  els.error.hidden = !s.error;
-  els.error.textContent = s.error ?? '';
+  // A failing source doesn't hide the devices of the others: its problem is listed here.
+  els.error.hidden = s.problems.length === 0;
+  els.error.textContent = s.problems.map((problem) => problem.message).join('\n');
 }
 
 /** @param {import('./shared.js').Snapshot} s */
@@ -54,35 +57,43 @@ function renderDevices(s) {
       /** @type {DocumentFragment} */ (els.rowTemplate.content.cloneNode(true)).firstElementChild
     );
     row.classList.add(levelClass(device.level));
+    // Behind a receiver: indented under it.
+    row.classList.toggle('child', device.depth > 0);
     const name = /** @type {HTMLElement} */ (row.querySelector('.name'));
-    name.textContent = device.name;
-    name.title = device.name; // the full name on hover when it's cut off
-    const label = levelLabel(device.level);
+    const kinds = kindsText(device);
+    name.textContent = kinds ? `${device.name} (${kinds})` : device.name;
+    name.title = name.textContent; // the full name on hover when it's cut off
+
+    // A level reported only as a word shows the word, with no % and no bar.
+    const label = device.coarse ? coarseLabel(device.coarse) : levelLabel(device.level);
     const tag = /** @type {HTMLElement} */ (row.querySelector('.tag'));
     tag.textContent = label;
     tag.hidden = !label;
-    /** @type {HTMLElement} */ (row.querySelector('.pct')).textContent = formatPercent(device.effective);
+    const hasPercent = device.effective != null && !device.coarse;
+    const pct = /** @type {HTMLElement} */ (row.querySelector('.pct'));
+    pct.textContent = formatPercent(device.effective);
+    pct.hidden = !hasPercent;
 
     const bar = /** @type {HTMLElement} */ (row.querySelector('.bar'));
-    bar.setAttribute('aria-label', `${device.name} battery`);
-    if (device.effective == null) {
-      bar.removeAttribute('aria-valuenow');
-      bar.setAttribute('aria-valuetext', 'No battery level reported');
-    } else {
+    bar.hidden = !hasPercent;
+    if (hasPercent) {
+      bar.setAttribute('aria-label', `${device.name} battery`);
       bar.setAttribute('aria-valuenow', String(device.effective));
-      const pct = formatPercent(device.effective);
-      bar.setAttribute('aria-valuetext', label ? `${pct}, ${label.toLowerCase()}` : pct);
+      const text = formatPercent(device.effective);
+      bar.setAttribute('aria-valuetext', label ? `${text}, ${label.toLowerCase()}` : text);
+      // CSSOM, not a style attribute: allowed by the strict CSP.
+      /** @type {HTMLElement} */ (row.querySelector('.fill')).style.width = `${device.effective}%`;
     }
-    // CSSOM, not a style attribute: allowed by the strict CSP.
-    /** @type {HTMLElement} */ (row.querySelector('.fill')).style.width = `${device.effective ?? 0}%`;
 
     const detail = /** @type {HTMLElement} */ (row.querySelector('.detail'));
-    detail.textContent = device.effective == null ? 'No battery level reported' : detailLine(device);
+    detail.textContent = [device.receiver ? 'Wireless receiver' : '', detailLine(device)]
+      .filter(Boolean)
+      .join(' · ');
     detail.hidden = detail.textContent === '';
     return row;
   });
   els.devices.replaceChildren(...rows);
-  els.empty.hidden = !s.hasRead || !!s.error || s.devices.length > 0;
+  els.empty.hidden = !s.hasRead || s.problems.length > 0 || s.devices.length > 0;
 }
 
 els.refresh.addEventListener('click', async () => {

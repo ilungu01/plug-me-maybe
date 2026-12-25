@@ -1,10 +1,10 @@
-//! The core loop: backend → monitor → tray, main window, notifications and alert
+//! The core loop: sources → monitor → tray, main window, notifications and alert
 //! cards.
 //!
 //! One async task waits on whichever comes first: the poll timer, a *Refresh now*
-//! request, or a change event from the backend. Each wake-up reads the devices on a
-//! blocking thread, feeds the monitor, and updates the tray only if what it shows
-//! changed.
+//! request, or a change event from a source. Each wake-up reads every source (on a
+//! blocking thread, see [`Sources::read`]), feeds the monitor, and updates the tray
+//! only if what it shows changed.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
-use crate::backends::{Backend, ReadRequest};
+use crate::backends::{Problem, ReadRequest, Reading, Sources};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 use crate::model::{self, Alert, AlertCard, Device, DeviceView, Level};
@@ -33,10 +33,11 @@ pub struct State {
     /// Where settings are saved; `None` if the OS gave no config folder.
     pub settings_path: Option<PathBuf>,
     pub monitor: Monitor,
-    /// Lowest first.
+    /// In display order ([`model::sort_for_display`]).
     pub devices: Vec<DeviceView>,
-    /// Why the last read failed, shown instead of the device list.
-    pub error: Option<String>,
+    /// What went wrong in the last reading, per source. A failing source doesn't
+    /// hide the devices of the others.
+    pub problems: Vec<Problem>,
     /// `false` until the first read finished.
     pub has_read: bool,
     /// `--interval` or demo mode; wins over the saved setting.
@@ -64,7 +65,7 @@ pub struct Card {
 pub struct Snapshot {
     pub devices: Vec<DeviceView>,
     pub settings: Settings,
-    pub error: Option<String>,
+    pub problems: Vec<Problem>,
     pub has_read: bool,
     pub paused: bool,
     pub demo: bool,
@@ -79,7 +80,7 @@ impl State {
             settings_path,
             monitor,
             devices: Vec::new(),
-            error: None,
+            problems: Vec::new(),
             has_read: false,
             interval_override: None,
             demo: false,
@@ -120,7 +121,7 @@ impl State {
         Snapshot {
             devices: self.devices.clone(),
             settings: self.settings.clone(),
-            error: self.error.clone(),
+            problems: self.problems.clone(),
             has_read: self.has_read,
             paused: self.monitor.paused_until().is_some(),
             demo: self.demo,
@@ -133,28 +134,30 @@ impl State {
             .unwrap_or_else(|| Duration::from_secs(self.settings.interval_secs.into()))
     }
 
-    /// Takes the result of one backend read. Returns the monitor's decisions and
-    /// whether anything a window would show changed.
-    pub fn apply(&mut self, read: anyhow::Result<Vec<Device>>) -> (Update, bool) {
-        let (devices, error) = match read {
-            Ok(devices) => (devices, None),
-            Err(e) => (Vec::new(), Some(format!("{e:#}"))),
-        };
+    /// Takes one reading of every source. Returns the monitor's decisions and whether
+    /// anything a window would show changed.
+    pub fn apply(&mut self, reading: Reading) -> (Update, bool) {
         let th = self.settings.thresholds();
+        // A level reported as a word counts as the % it stands for (PLAN §3.1).
+        let devices: Vec<Device> = reading
+            .devices
+            .into_iter()
+            .map(|d| d.resolve_coarse(th))
+            .collect();
         let update = self.monitor.update(&devices, th);
 
-        let mut views: Vec<DeviceView> = devices
+        let views: Vec<DeviceView> = devices
             .into_iter()
             .map(|d| {
                 let minutes = self.monitor.minutes_left(&d.id);
                 DeviceView::new(d, th, minutes)
             })
             .collect();
-        model::sort_lowest_first(&mut views);
+        let views = model::sort_for_display(views);
 
-        let changed = !self.has_read || views != self.devices || error != self.error;
+        let changed = !self.has_read || views != self.devices || reading.problems != self.problems;
         self.devices = views;
-        self.error = error;
+        self.problems = reading.problems;
         self.has_read = true;
         (update, changed)
     }
@@ -207,14 +210,14 @@ impl AppState {
 }
 
 /// Spawns the service loop on Tauri's async runtime.
-pub fn start(app: AppHandle, backend: Arc<dyn Backend>, refresh_rx: mpsc::Receiver<()>) {
-    tauri::async_runtime::spawn(run(app, backend, refresh_rx));
+pub fn start(app: AppHandle, sources: Arc<Sources>, refresh_rx: mpsc::Receiver<()>) {
+    tauri::async_runtime::spawn(run(app, sources, refresh_rx));
 }
 
-async fn run(app: AppHandle, backend: Arc<dyn Backend>, mut refresh_rx: mpsc::Receiver<()>) {
-    let mut changes = backend.subscribe();
+async fn run(app: AppHandle, sources: Arc<Sources>, mut refresh_rx: mpsc::Receiver<()>) {
+    let mut changes = sources.subscribe();
     loop {
-        tick(&app, &backend).await;
+        tick(&app, &sources).await;
 
         let interval = app.state::<AppState>().lock().poll_interval();
         let mut changes_closed = false;
@@ -228,14 +231,14 @@ async fn run(app: AppHandle, backend: Arc<dyn Backend>, mut refresh_rx: mpsc::Re
             open = next_change(&mut changes) => changes_closed = !open,
         }
         if changes_closed {
-            // The backend stopped sending events; keep polling.
+            // The sources stopped sending events; keep polling.
             changes = None;
         }
     }
 }
 
-/// Waits for the next backend change event. Returns `false` when the channel closed;
-/// never resolves when the backend has no events.
+/// Waits for the next change event from a source. Returns `false` when the channel
+/// closed; never resolves when no source sends events.
 async fn next_change(changes: &mut Option<mpsc::Receiver<()>>) -> bool {
     match changes {
         Some(rx) => rx.recv().await.is_some(),
@@ -243,21 +246,22 @@ async fn next_change(changes: &mut Option<mpsc::Receiver<()>>) -> bool {
     }
 }
 
-async fn tick(app: &AppHandle, backend: &Arc<dyn Backend>) {
-    let reader = Arc::clone(backend);
+async fn tick(app: &AppHandle, sources: &Arc<Sources>) {
+    let reader = Arc::clone(sources);
     let request = app.state::<AppState>().read_request();
-    let read = tauri::async_runtime::spawn_blocking(move || reader.read(&request))
+    let reading = tauri::async_runtime::spawn_blocking(move || reader.read(&request))
         .await
         .unwrap_or_else(|e| {
-            Err(anyhow::anyhow!(
-                "the battery reader stopped unexpectedly: {e}"
-            ))
+            Reading::failed(
+                sources,
+                &format!("The device reader stopped unexpectedly ({e})."),
+            )
         });
 
     let (update, changed, card_updates, settings) = {
         let state = app.state::<AppState>();
         let mut st = state.lock();
-        let (update, changed) = st.apply(read);
+        let (update, changed) = st.apply(reading);
         let card_updates = st.refresh_cards();
         (update, changed, card_updates, st.settings.clone())
     };
@@ -324,7 +328,8 @@ mod tests {
     use std::sync::Arc as StdArc;
 
     use super::*;
-    use crate::model::Level;
+    use crate::backends::SourceKind;
+    use crate::model::{Coarse, Level};
 
     fn state() -> (State, StdArc<Mutex<f64>>) {
         let time = StdArc::new(Mutex::new(1_800_000_000.0));
@@ -337,45 +342,96 @@ mod tests {
         Device::new("m", "Mouse", Some(b), "test")
     }
 
+    /// A reading where every source worked.
+    fn ok(devices: Vec<Device>) -> Reading {
+        Reading {
+            devices,
+            problems: Vec::new(),
+        }
+    }
+
+    fn problem(source: SourceKind, message: &str) -> Problem {
+        Problem {
+            source,
+            message: message.into(),
+        }
+    }
+
     #[test]
     fn apply_sorts_devices_and_reports_alerts() {
         let (mut st, _) = state();
         let kb = Device::new("k", "Keyboard", Some(72), "test");
-        let (update, changed) = st.apply(Ok(vec![kb, mouse(18)]));
+        let webcam = Device::new("w", "Webcam", None, "test").usb();
+        let (update, changed) = st.apply(ok(vec![kb, mouse(18), webcam]));
         assert!(changed);
         assert_eq!(update.alerts.len(), 1);
         assert_eq!(update.alerts[0].level, Level::Low);
+        // The USB section first, then Bluetooth, lowest battery first.
         let names: Vec<_> = st.devices.iter().map(|v| v.device.name.as_str()).collect();
-        assert_eq!(names, ["Mouse", "Keyboard"]);
+        assert_eq!(names, ["Webcam", "Mouse", "Keyboard"]);
     }
 
     #[test]
     fn apply_reports_unchanged_data() {
         let (mut st, _) = state();
-        assert!(st.apply(Ok(vec![mouse(50)])).1);
-        assert!(!st.apply(Ok(vec![mouse(50)])).1);
-        assert!(st.apply(Ok(vec![mouse(49)])).1);
+        assert!(st.apply(ok(vec![mouse(50)])).1);
+        assert!(!st.apply(ok(vec![mouse(50)])).1);
+        assert!(st.apply(ok(vec![mouse(49)])).1);
     }
 
     #[test]
     fn first_read_counts_as_a_change_even_when_empty() {
         let (mut st, _) = state();
-        assert!(st.apply(Ok(vec![])).1);
+        assert!(st.apply(ok(vec![])).1);
         assert!(st.has_read);
-        assert!(!st.apply(Ok(vec![])).1);
+        assert!(!st.apply(ok(vec![])).1);
     }
 
     #[test]
-    fn errors_clear_devices_and_are_kept_until_a_good_read() {
+    fn problems_keep_the_other_devices_and_last_until_a_good_read() {
         let (mut st, _) = state();
-        st.apply(Ok(vec![mouse(50)]));
-        let (_, changed) = st.apply(Err(anyhow::anyhow!("Bluetooth service not available")));
+        st.apply(ok(vec![mouse(50)]));
+        let webcam = Device::new("w", "Webcam", None, "test").usb();
+        let failed = problem(SourceKind::Bluetooth, "Bluetooth service not available");
+        let (_, changed) = st.apply(Reading {
+            devices: vec![webcam],
+            problems: vec![failed.clone()],
+        });
         assert!(changed);
-        assert!(st.devices.is_empty());
-        assert_eq!(st.error.as_deref(), Some("Bluetooth service not available"));
+        let names: Vec<_> = st.devices.iter().map(|v| v.device.name.as_str()).collect();
+        assert_eq!(names, ["Webcam"]);
+        assert_eq!(st.problems, [failed]);
 
-        assert!(st.apply(Ok(vec![mouse(50)])).1);
-        assert_eq!(st.error, None);
+        assert!(st.apply(ok(vec![mouse(50)])).1);
+        assert!(st.problems.is_empty());
+    }
+
+    #[test]
+    fn a_changed_problem_counts_as_a_change() {
+        let (mut st, _) = state();
+        let reading = |message: &str| Reading {
+            devices: Vec::new(),
+            problems: vec![problem(SourceKind::Bluetooth, message)],
+        };
+        st.apply(reading("off"));
+        assert!(!st.apply(reading("off")).1);
+        assert!(st.apply(reading("gone")).1);
+    }
+
+    #[test]
+    fn coarse_levels_show_as_their_word_and_alert() {
+        let (mut st, _) = state();
+        let keyboard = |coarse: Coarse| Device::new("k", "MX Keys", None, "test").coarse(coarse);
+        let (update, _) = st.apply(ok(vec![keyboard(Coarse::Normal)]));
+        assert!(update.alerts.is_empty());
+        assert_eq!(st.devices[0].effective, Some(100));
+
+        let (update, _) = st.apply(ok(vec![keyboard(Coarse::Critical)]));
+        assert_eq!(update.alerts[0].level, Level::Critical);
+        let view = &st.devices[0];
+        assert_eq!(view.device.coarse, Some(Coarse::Critical));
+        assert_eq!(view.effective, Some(st.settings.critical_threshold));
+        assert_eq!(view.minutes_left, None);
     }
 
     #[test]
@@ -385,7 +441,7 @@ mod tests {
             if i > 0 {
                 *time.lock().unwrap() += 60.0;
             }
-            st.apply(Ok(vec![mouse(level)]));
+            st.apply(ok(vec![mouse(level)]));
         }
         assert_eq!(st.devices[0].minutes_left, Some(48.0));
     }
@@ -394,17 +450,25 @@ mod tests {
     fn snapshot_reflects_the_state() {
         let (mut st, _) = state();
         st.demo = true;
-        st.apply(Ok(vec![mouse(18)]));
+        st.apply(Reading {
+            devices: vec![mouse(18)],
+            problems: vec![problem(SourceKind::Usb, "Couldn't list USB devices")],
+        });
         st.monitor.pause_all(60.0);
         let snap = serde_json::to_value(st.snapshot()).unwrap();
         assert_eq!(snap["devices"][0]["name"], "Mouse");
         assert_eq!(snap["devices"][0]["level"], "low");
+        assert_eq!(snap["devices"][0]["depth"], 0);
         assert_eq!(snap["settings"]["lowThreshold"], 20);
         assert_eq!(snap["hasRead"], true);
         assert_eq!(snap["paused"], true);
         assert_eq!(snap["demo"], true);
         assert_eq!(snap["platform"], std::env::consts::OS);
-        assert!(snap["error"].is_null());
+        assert_eq!(
+            snap["problems"],
+            serde_json::json!([{ "source": "usb", "message": "Couldn't list USB devices" }])
+        );
+        assert!(snap.get("error").is_none());
     }
 
     fn open_card(st: &mut State, battery: u8) {
@@ -415,6 +479,7 @@ mod tests {
                 device_name: "Mouse".into(),
                 level: Level::Critical,
                 battery,
+                coarse: None,
                 minutes_left: None,
             },
         });
@@ -424,10 +489,10 @@ mod tests {
     fn open_cards_follow_the_level() {
         let (mut st, _) = state();
         open_card(&mut st, 8);
-        st.apply(Ok(vec![mouse(8)]));
+        st.apply(ok(vec![mouse(8)]));
         assert!(st.refresh_cards().is_empty());
 
-        st.apply(Ok(vec![mouse(6)]));
+        st.apply(ok(vec![mouse(6)]));
         let changed = st.refresh_cards();
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].0, "alert-m");
@@ -447,7 +512,7 @@ mod tests {
             if i > 0 {
                 *time.lock().unwrap() += 60.0;
             }
-            st.apply(Ok(vec![mouse(level)]));
+            st.apply(ok(vec![mouse(level)]));
             st.refresh_cards();
         }
         let card = &st.card("alert-m").unwrap().alert;
@@ -458,7 +523,7 @@ mod tests {
     fn cards_of_disconnected_devices_keep_their_text() {
         let (mut st, _) = state();
         open_card(&mut st, 8);
-        st.apply(Ok(vec![]));
+        st.apply(ok(vec![]));
         assert!(st.refresh_cards().is_empty());
         assert_eq!(st.card("alert-m").unwrap().alert.battery, 8);
         assert!(st.card("alert-x").is_none());

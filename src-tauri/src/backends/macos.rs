@@ -188,8 +188,7 @@ mod native {
     use std::time::{Duration, Instant};
 
     use super::{ProfilerDevice, io_devices, merge, parse_system_profiler, profiler_due};
-    use crate::backends::{Backend, ReadRequest};
-    use crate::model::Device;
+    use crate::backends::{Backend, ReadRequest, SourceRead};
 
     const SYSTEM_PROFILER: &str = "/usr/sbin/system_profiler";
     /// A stuck `system_profiler` is killed after this.
@@ -240,13 +239,14 @@ mod native {
     }
 
     impl Backend for MacBackend {
-        fn read(&self, request: &ReadRequest) -> anyhow::Result<Vec<Device>> {
-            let services = iokit::battery_services()
-                .map_err(|e| anyhow::anyhow!("Couldn't read devices from IOKit ({e})"))?;
-            Ok(merge(
-                io_devices(&services),
-                &self.profiler_devices(request),
-            ))
+        fn read(&self, request: &ReadRequest) -> SourceRead {
+            match iokit::battery_services() {
+                Ok(services) => SourceRead::ok(merge(
+                    io_devices(&services),
+                    &self.profiler_devices(request),
+                )),
+                Err(e) => SourceRead::failed(format!("Couldn't read devices from IOKit ({e})")),
+            }
         }
     }
 
