@@ -26,12 +26,12 @@
 //! (`src/drivers/hyperx.cpp`) and github.com/PMarinov1994/ngenuity-linux-cli
 //! (`docs/protocol`). Both are GPL-3.0; no code was taken from them.
 //!
-//! Everything here is pure and tested on every OS. The HID I/O lives with the
-//! Windows backend, behind [`Transport`].
+//! Everything here is pure and tested on every OS. The HID I/O lives in the
+//! hedgehog-case source (`backends/usb/hedgehog.rs`), behind [`Transport`].
 
 use std::time::{Duration, Instant};
 
-use crate::model::Device;
+use crate::model::{Device, Kind};
 
 pub const SOURCE: &str = "hedgehog-case";
 
@@ -46,6 +46,8 @@ pub const VENDOR_USAGE_PAGE: u16 = 0xFF00;
 pub const DEVICE_ID: &str = "hedgehog-case:03F0:0AB5";
 /// The name the mouse is shown with (the user chose it).
 pub const NAME: &str = "ej-tvoiu-mati";
+/// The mouse's parent: the dongle's row, once a USB source lists it (`usb:VVVV:PPPP`).
+pub const DONGLE: &str = "usb:03F0:0AB5";
 
 /// How long after the link comes up the level is ignored.
 pub const SETTLE: Duration = Duration::from_secs(6);
@@ -124,13 +126,17 @@ pub fn parse_battery(report: &[u8]) -> Option<Battery> {
     })
 }
 
-/// The device as it is shown.
+/// The device as it is shown: a USB mouse, under the dongle's row when that is listed
+/// and on its own in the USB section when it isn't.
 pub fn device(battery: Option<u8>) -> Device {
     Device::new(DEVICE_ID, NAME, battery, SOURCE)
+        .usb()
+        .kind(Kind::Mouse)
+        .parent(DONGLE)
 }
 
-/// The HID I/O the queries need: the Windows backend implements it on the open dongle;
-/// tests script it.
+/// The HID I/O the queries need: the hedgehog-case source implements it on the open
+/// dongle; tests script it.
 pub trait Transport {
     /// Writes one request (unpadded; the transport pads it to its report length).
     fn send(&mut self, query: &[u8]) -> Result<(), String>;
@@ -308,6 +314,21 @@ mod tests {
         Dongle {
             trusted_from: Some(now),
         }
+    }
+
+    #[test]
+    fn the_mouse_is_a_usb_mouse_under_its_dongle() {
+        let mouse = device(Some(70));
+        // The id, name and source stay as they were, so its alert state carries over.
+        assert_eq!(mouse.id, "hedgehog-case:03F0:0AB5");
+        assert_eq!(mouse.name, "ej-tvoiu-mati");
+        assert_eq!(mouse.source, "hedgehog-case");
+        assert_eq!(mouse.battery, Some(70));
+        assert_eq!(mouse.transport, crate::model::Transport::Usb);
+        assert_eq!(mouse.kinds, [Kind::Mouse]);
+        assert!(!mouse.receiver);
+        assert_eq!(mouse.parent.as_deref(), Some(DONGLE));
+        assert_eq!(DONGLE, format!("usb:{VENDOR_ID:04X}:{PRODUCT_ID:04X}"));
     }
 
     #[test]

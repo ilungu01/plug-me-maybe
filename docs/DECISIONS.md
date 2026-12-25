@@ -991,3 +991,70 @@ stays on screen until it is closed completely, and a click on a device opens Set
     It stays there because of the island's Spaces settings from phase 2.
   - A screen unplugged while the island is a pill: the pill stays where macOS or Windows puts
     it until the next open re-places it.
+
+## Device list, phase 5: platform code moved
+- **Where the code went:**
+  - `backends/win32.rs` (Windows):
+    - the CfgMgr32 helpers: `device_ids`, `devnode_property`, and `locate_devnode`, split out
+      of `present_node`;
+    - the `DevGetObjects` helpers: `Objects`, `equals`, the property readers, `key`, `wide`,
+      `last_error`;
+    - the diagnostics log.
+  - `backends/usb/hedgehog.rs`: the hedgehog-case source (HID I/O, settle timer, wake channel).
+  - `backends/iokit.rs` (macOS): the IOKit query, with its test.
+  - `windows.rs` keeps the Bluetooth read and its pure parsing, and `macos.rs` keeps
+    `system_profiler` and its parsing.
+  - The moved code was compared with the old code, function by function. The only
+    differences are the ones listed in this section, plus `pub` where another module now
+    calls a helper.
+- **The hedgehog-case source** is registered on Windows as `SourceKind::Usb`, ahead of
+  Bluetooth.
+  - The mouse keeps its id, name and source, so its alert state carries over.
+  - It gains `.usb()`, `.kind(Mouse)` and the parent hint `usb:03F0:0AB5`
+    (`hedgehog_case::DONGLE`), all set in `hedgehog_case::device()`. The protocol is
+    unchanged.
+  - The hint is set now, since §4.2 describes the source with it, but it has no effect yet.
+    No source lists `usb:03F0:0AB5@…`, so the merge drops the hint, and the mouse is a
+    top-level row in the USB section. Once phase 6 lists the dongle, the mouse shows under it
+    with no further change to this source.
+  - It never fails: problems go to the log, as before.
+  - Its `subscribe()` is the old settle wake-up. `Sources::subscribe` hands it on as before,
+    since the Windows Bluetooth source sends no events.
+- **The diagnostics log** is one per process: `static DIAG: Mutex<Log>` and `diag_line(&str)`.
+  It keeps the same file, header, 1 MiB cap and `hedgehog-case:` stderr prefix.
+  - Deviation: a plain `static Mutex` built by a `const fn`, not `LazyLock<Mutex<Log>>`. The
+    log already opens its file at the first line, so nothing needs a lazy start.
+  - The hedgehog-case state lock is still held across the dongle's I/O. The log's lock is
+    taken for one line at a time, so the Bluetooth source never waits for the dongle.
+- **The settle timer** (`SettleTimer`) is compiled for tests on every OS (the module is
+  `cfg(any(windows, test))`), so its test runs on macOS and Linux too.
+  - The test runs the real chain: a linked dongle's first poll, then the timer, then the
+    channel. The link is dated almost 6 s back, so the test waits about 350 ms.
+  - It checks that:
+    - the read is asked for exactly `SETTLE` after the link came up;
+    - the wake-up comes no earlier than that plus the 250 ms margin;
+    - only one timer runs at a time;
+    - a new timer can start once the last one fired.
+- **`split_multi_sz`** stays in `windows.rs`: it is pure and tested on every OS there.
+  `win32::device_ids` imports it.
+- **What changes on Windows**, as the plan expects ("the HyperX mouse moves to the USB
+  section"):
+  - The island shows a USB section. Without the dongle it says "No USB devices connected",
+    even with other USB devices plugged in, until phase 6 lists them all.
+  - The two sources read in parallel, so a dongle that doesn't answer (about 1.6 s) no longer
+    delays the Bluetooth read. Their log lines may interleave.
+  - The tray's problem icon needs every source to fail with nothing listed (phase 4's rule).
+    The hedgehog-case source never fails. So when Bluetooth fails completely, the island still
+    shows the problem banner and the menu the problem line, but the icon stays a plain plug.
+    The same will hold on every OS once phase 6 adds the USB source.
+- **For phase 6:** with nusb added, Windows has two USB sources. `Sources::kinds()` then lists
+  `usb` twice, and `Reading::failed` would show its message twice in the USB banner. Dedupe
+  there.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 240 tests passed (1 ignored); the Windows and Linux check
+    scripts.
+  - The debug app ran in demo mode for 12 s with an empty log.
+- **Still to VERIFY on Windows**, with the hedgehog-case checklist in docs/TESTING.md:
+  - the mouse in the USB section, as a mouse;
+  - its level about 6 s after it is switched on, without *Refresh now*;
+  - one header line in the log, however long the app runs.

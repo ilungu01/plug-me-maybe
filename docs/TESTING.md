@@ -71,11 +71,12 @@ Every build logs the flow to `%TEMP%\plug-me-maybe-hedgehog-case.log` (open it w
 line per read. Each start begins the file afresh. Under `cargo run` the same lines also appear in
 the terminal, prefixed `hedgehog-case:`, along with every report sent to and received from the
 dongle.
-- [ ] Without the dongle: the log says `no dongle with USB ID 03F0:0AB5`, and the list is the same
-      as before.
+- [ ] Without the dongle: the log says `no dongle with USB ID 03F0:0AB5`, and the Bluetooth list is
+      the same as before.
 - [ ] Plug in the dongle with the mouse on: the log says `dongle found` and lists a usage page
-      `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears with no level.
-      About 6 s later it shows a level, without another *Refresh now*.
+      `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears in the USB
+      section, as a mouse, with no level. About 6 s later it shows a level, without another
+      *Refresh now*.
 - [ ] The level matches NGENUITY (Legacy), if it's installed. NGENUITY may stay open.
 - [ ] The log shows `level <n> %, <v> mV` once per read (or `no voltage in the reply` if the
       mouse leaves bytes 6–7 at 0). A cell that drains shows the mV falling, even while the %
@@ -87,10 +88,13 @@ dongle.
 - [ ] Switch the mouse off: it disappears after *Refresh now*. Switch it on: it comes back with
       no level, then its level about 6 s later (not 40 % first).
 - [ ] Switch the mouse to Bluetooth: the dongle entry disappears. If Windows shows the mouse's
-      level in Settings, it appears under its Bluetooth name instead.
+      level in Settings, it appears in the Bluetooth section under its Bluetooth name instead.
 - [ ] Unplug the dongle: the mouse disappears and the log says `no dongle`. Your Bluetooth
       devices are listed throughout.
 - [ ] *Refresh now* still feels instant with the dongle plugged in.
+- [ ] The log has one header line (`Plug Me Maybe <version>: hedgehog-case log`), at the top,
+      however long the app runs. Bluetooth problems, if there are any, are in the same file as
+      `bluetooth:` lines.
 
 ## macOS, without `--demo`
 - [ ] A Magic Mouse / Keyboard / Trackpad (or another mouse or keyboard that macOS shows a battery

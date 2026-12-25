@@ -1,8 +1,8 @@
 //! Device sources. Each one reads what the OS already knows; none of them connects
 //! to, pairs with or scans for devices. The one exception is the hedgehog-case flow
 //! on Windows ([`hedgehog_case`]): the OS never learns the level of a HyperX mouse on
-//! its dongle, so the Windows backend asks the plugged-in dongle with two read-only
-//! queries.
+//! its dongle, so the hedgehog-case source (`usb/hedgehog.rs`) asks the plugged-in
+//! dongle with two read-only queries.
 //!
 //! [`Sources`] reads every source of the run in parallel and merges what they found
 //! ([`merge`]). A source that fails reports a problem and keeps whatever devices it
@@ -13,9 +13,14 @@
 
 pub mod demo;
 pub mod hedgehog_case;
+#[cfg(target_os = "macos")]
+mod iokit;
 pub mod linux;
 pub mod macos;
 pub mod merge;
+pub mod usb;
+#[cfg(windows)]
+mod win32;
 pub mod windows;
 
 use std::sync::Arc;
@@ -221,8 +226,8 @@ impl Sources {
     }
 }
 
-/// The sources for the OS this build runs on. One per OS for now: the existing
-/// Bluetooth backend, which on Windows also reads the HyperX dongle (PLAN §9, phase 1).
+/// The sources for the OS this build runs on: the Bluetooth backend, and on Windows
+/// the hedgehog-case source, registered as USB (PLAN §3.2).
 pub fn platform() -> Sources {
     #[cfg(target_os = "linux")]
     let bluetooth: Arc<dyn Backend> = Arc::new(linux::BluezBackend::new());
@@ -236,7 +241,15 @@ pub fn platform() -> Sources {
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let bluetooth: Arc<dyn Backend> = Arc::new(Unsupported);
 
-    Sources::new(vec![(SourceKind::Bluetooth, bluetooth)])
+    // The HyperX mouse on its own, so a failing Bluetooth read can't hide it.
+    #[cfg(windows)]
+    let hedgehog_case: Arc<dyn Backend> = Arc::new(usb::hedgehog::HedgehogCase::new());
+
+    Sources::new(Vec::from([
+        #[cfg(windows)]
+        (SourceKind::Usb, hedgehog_case),
+        (SourceKind::Bluetooth, bluetooth),
+    ]))
 }
 
 /// `aa:bb:cc:dd:ee:ff`, `AA-BB-…` or `aabbccddeeff` → `AA:BB:CC:DD:EE:FF`, the form
