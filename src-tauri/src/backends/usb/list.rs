@@ -3,7 +3,9 @@
 //!
 //! - **Reads** list what the OS already knows; no device is opened. On Windows, nusb
 //!   asks each device's hub for its interfaces (a standard descriptor request). Each
-//!   OS adds whether a device is built in (`linux.rs`, `windows.rs`, `macos.rs`).
+//!   OS adds whether a device is built in and its HID usages (`linux.rs`, `windows.rs`,
+//!   `macos.rs`); Linux also the devices the kernel found behind a receiver, and the
+//!   batteries it reads.
 //! - **Plug/unplug events** come from nusb's watch, created before the first listing
 //!   so no event is missed, and polled on a thread of its own: on Windows, polling it
 //!   asks the new device's hub for its details. The first event of a burst asks for a
@@ -82,7 +84,7 @@ fn list() -> Result<Vec<UsbInfo>, nusb::Error> {
         .wait()?
         .filter(|device| seen.insert(device.id()))
         .collect();
-    let extras = os::Extras::new();
+    let extras = os::Extras::new(&listed);
     Ok(listed
         .iter()
         .map(|device| {
@@ -91,6 +93,22 @@ fn list() -> Result<Vec<UsbInfo>, nusb::Error> {
             info
         })
         .collect())
+}
+
+/// Logs a failed extra once per distinct message for the whole run: the extras are
+/// best effort, and the device still shows with what was read (PLAN §3.2). Messages
+/// never name a path, a serial number or an address.
+pub(super) fn note_once(message: &str) {
+    static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if noted.iter().any(|seen| seen == message) {
+        return;
+    }
+    noted.push(message.to_owned());
+    #[cfg(windows)]
+    crate::backends::win32::diag_line(&format!("usb: {message}"));
+    #[cfg(not(windows))]
+    eprintln!("usb: {message}");
 }
 
 /// What nusb says about a device. Only the product string it already has: asking the
@@ -108,7 +126,7 @@ fn info(device: &DeviceInfo) -> UsbInfo {
         bus_id: device.bus_id().to_owned(),
         port_chain: device.port_chain().to_vec(),
         fallback_location: format!("addr{}", device.device_address()),
-        built_in: None,
+        ..UsbInfo::default()
     }
 }
 

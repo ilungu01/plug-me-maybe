@@ -57,9 +57,17 @@ Terminal in System Settings → Notifications.
 - [ ] No Bluetooth radio appears in the USB section, nor the "billboard" device of a USB-C
       display adapter.
 - [ ] Two identical devices (two of the same stick) both appear.
-- [ ] A wireless receiver (Logitech Unifying or Bolt, a gaming dongle) appears as one row, named
-      as the OS names it. The devices behind it come in a later phase, except the HyperX mouse
-      on Windows (see the hedgehog-case checklist).
+- [ ] A wireless receiver (Logitech Unifying or Bolt, a gaming dongle, a generic "2.4G" dongle)
+      appears as one row, named as the OS names it, with the receiver icon, "Wireless receiver"
+      under its name and what it may carry: "mouse or keyboard" for most, "mouse" for the HyperX
+      dongle and the Logitech 046D:C52F nano receiver.
+- [ ] A wired gaming mouse (G502, a Razer, a HyperX on its cable) shows "mouse" only, and isn't a
+      receiver, though it also declares a keyboard for its macros. A gaming keyboard shows
+      "keyboard" only.
+- [ ] A game controller shows "game controller", a drawing tablet "pen tablet", a USB headset
+      with call buttons "headset", and a YubiKey (or another FIDO key) "security key" alone.
+- [ ] A Thunderbolt dock, a Ledger Nano or an Arduino Nano isn't a receiver.
+- [ ] **VERIFY** on macOS: with the G502 plugged in, its row still says "mouse".
 - [ ] **VERIFY** on a laptop (Windows, Linux, or an Intel Mac): its own camera, keyboard,
       trackpad and fingerprint reader don't appear. Turn on *Show built-in devices* in Settings:
       they appear at once. Turn it off: they go. On a desktop, every USB device shows either way,
@@ -68,6 +76,22 @@ Terminal in System Settings → Notifications.
 - [ ] **VERIFY** on a Mac with a T2 chip: the Touch Bar, the camera and the T2's other devices
       appear only with *Show built-in devices* on.
 - [ ] After plugging and unplugging a few times, the app idles at 0 % CPU.
+
+## Linux: the devices behind a receiver, without `--demo`
+- [ ] A Logitech Unifying, Nano or Lightspeed receiver with a paired mouse that is on: the mouse
+      appears indented under the receiver, named as the kernel names it (`MX Master 3`, or
+      "Logitech …"), with its kind and battery level. A device that reports only a word shows
+      it ("Low", "Normal", "Full"…) instead of a %.
+- [ ] **VERIFY** Switch the mouse off: it disappears at the next read (*Refresh now*), and the
+      receiver stays. Switch it on: it comes back. (The kernel keeps an off device; the app goes
+      by its power_supply's `online`, which should read 0 while it is off.)
+- [ ] A paired device that hasn't been on since the receiver was plugged in doesn't appear.
+- [ ] A Logitech Bolt receiver shows as a receiver only: mainline Linux doesn't split it.
+- [ ] A USB headset dongle or a wired controller that reports a battery to the kernel (e.g.
+      `upower -d` lists it) shows the level on its own row. With the headset off, the dongle
+      stays, without a level.
+- [ ] A device with a battery that is connected over Bluetooth doesn't get a level from this
+      section (that's the Bluetooth section's, in a later phase).
 
 ## Linux (BlueZ), without `--demo`
 - [ ] A connected BLE device that shows a battery % in the desktop's Bluetooth settings appears
@@ -98,8 +122,8 @@ dongle.
 - [ ] Without the dongle: the log says `no dongle with USB ID 03F0:0AB5`, and the Bluetooth list is
       the same as before.
 - [ ] Plug in the dongle with the mouse on: the dongle appears in the USB section within about
-      a second, named as Windows names it. The log says `dongle found` and lists a usage page
-      `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears under the
+      a second, named as Windows names it, as a receiver that carries a "mouse". The log says
+      `dongle found` and lists a usage page `FF00` interface. At the next read (*Refresh now*), `ej-tvoiu-mati` appears under the
       dongle's row, as a mouse, with no level. About 6 s later it shows a level, without another
       *Refresh now*.
 - [ ] The level matches NGENUITY (Legacy), if it's installed. NGENUITY may stay open.

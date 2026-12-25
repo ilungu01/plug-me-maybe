@@ -16,8 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GETIDLIST_FILTER_ENUMERATOR, CM_Get_DevNode_PropertyW, CM_Get_Device_ID_List_SizeW,
-    CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_BUFFER_SMALL,
-    CR_SUCCESS,
+    CM_Get_Device_ID_ListW, CM_Get_Device_IDW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL,
+    CM_Locate_DevNodeW, CR_BUFFER_SMALL, CR_SUCCESS, MAX_DEVICE_ID_LEN,
 };
 use windows_sys::Win32::Devices::DeviceQuery::{
     DEV_OBJECT, DEV_OBJECT_TYPE, DEVPROP_FILTER_EXPRESSION, DEVPROP_OPERATOR,
@@ -167,6 +167,29 @@ pub fn locate_devnode(instance_id: &str) -> Option<u32> {
     // SAFETY: `id` is NUL-terminated and `devinst` is written by the call.
     let cr = unsafe { CM_Locate_DevNodeW(&mut devinst, id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
     (cr == CR_SUCCESS).then_some(devinst)
+}
+
+/// The parent of a device node, if it has one.
+pub fn parent_devnode(devinst: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    // SAFETY: `parent` is written by the call.
+    let cr = unsafe { CM_Get_Parent(&mut parent, devinst, 0) };
+    (cr == CR_SUCCESS).then_some(parent)
+}
+
+/// A device node's instance ID.
+pub fn devnode_id(devinst: u32) -> Option<String> {
+    let mut buffer = [0u16; MAX_DEVICE_ID_LEN as usize + 1];
+    // SAFETY: `buffer` holds as many UTF-16 units as the call is told.
+    let cr = unsafe { CM_Get_Device_IDW(devinst, buffer.as_mut_ptr(), buffer.len() as u32, 0) };
+    if cr != CR_SUCCESS {
+        return None;
+    }
+    let len = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..len]))
 }
 
 /// A device node's property, if it is set and has the expected type.

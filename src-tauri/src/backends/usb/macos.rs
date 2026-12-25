@@ -1,4 +1,5 @@
-//! macOS: whether a USB device is built in, and the device's own name (PLAN §4.1).
+//! macOS: whether a USB device is built in, the device's own name, and its HID usages
+//! (PLAN §4.1, §4.2).
 //!
 //! - **Built in.** Each USB port has a type: standard, captive (a device is wired to
 //!   it), internal, and others. The port's `port-status` holds it (low four bits); the
@@ -6,6 +7,9 @@
 //!   (keyboard, trackpad, camera) hang off the chip's virtual controller (VHCI).
 //! - **The name.** nusb looks the product string up through the device's parents too,
 //!   so a device without one would show its hub's name. Only the device's own counts.
+//! - **HID usages.** Each HID device macOS made for a USB interface keeps its
+//!   top-level usages (`DeviceUsagePairs`); they go to the USB device above it. Built-in
+//!   ones and those on other transports are left out.
 
 /// `kIOUSBHostPortTypeCaptive` and `kIOUSBHostPortTypeInternal`.
 const CAPTIVE: i64 = 1;
@@ -30,21 +34,25 @@ pub use ffi::Extras;
 
 #[cfg(target_os = "macos")]
 mod ffi {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use nusb::{DeviceInfo, MaybeFuture, UsbControllerType};
 
-    use super::super::UsbInfo;
+    use super::super::list::note_once;
+    use super::super::{UsbInfo, add_usage};
     use super::verdict;
     use crate::backends::iokit;
+    use crate::backends::kind::HidUsage;
 
-    /// What one listing needs besides nusb's devices: the virtual buses.
+    /// What one listing needs besides nusb's devices: the virtual buses, and the HID
+    /// usages by USB device.
     pub struct Extras {
         virtual_buses: HashSet<String>,
+        usages: HashMap<u64, Vec<HidUsage>>,
     }
 
     impl Extras {
-        pub fn new() -> Self {
+        pub fn new(_listed: &[DeviceInfo]) -> Self {
             let virtual_buses = nusb::list_buses()
                 .wait()
                 .map(|buses| {
@@ -54,11 +62,26 @@ mod ffi {
                         .collect()
                 })
                 .unwrap_or_default();
-            Self { virtual_buses }
+            let mut usages: HashMap<u64, Vec<HidUsage>> = HashMap::new();
+            match iokit::usb_hid_usages() {
+                Ok(found) => {
+                    for (device, page, usage) in found {
+                        add_usage(
+                            usages.entry(device).or_default(),
+                            HidUsage::new(page, usage),
+                        );
+                    }
+                }
+                Err(e) => note_once(&format!("couldn't read HID usages ({e})")),
+            }
+            Self {
+                virtual_buses,
+                usages,
+            }
         }
 
-        /// The device's own name, and whether it is built in. A device unplugged since
-        /// the listing keeps nusb's name and shows.
+        /// The device's own name, whether it is built in, and its HID usages. A device
+        /// unplugged since the listing keeps nusb's name and shows.
         pub fn apply(&self, device: &DeviceInfo, info: &mut UsbInfo) {
             let virtual_bus = self.virtual_buses.contains(device.bus_id());
             let port_type = match iokit::usb_entry(device.registry_entry_id()) {
@@ -69,6 +92,9 @@ mod ffi {
                 None => None,
             };
             info.built_in = verdict(port_type, device.port_chain().len(), virtual_bus);
+            if let Some(usages) = self.usages.get(&device.registry_entry_id()) {
+                info.hid_usages.clone_from(usages);
+            }
         }
     }
 }

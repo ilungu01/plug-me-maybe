@@ -1198,3 +1198,103 @@ button, ⌘W / Ctrl+W or the OS close it completely" in *The island stays as a p
   - built-in devices hidden on a Windows laptop, a Linux laptop, an Intel Mac and a T2 Mac;
   - on Windows, the HyperX mouse under its dongle;
   - the release size.
+
+## Device list, phase 7: receivers
+- **What it adds:** HID usages on every OS, wireless receivers, the devices the Linux kernel
+  finds behind a receiver, and the batteries the Linux kernel reads for USB HID devices.
+- **HID usages → kinds** (`kind.rs`):
+  - `kinds_from_hid_usages` maps §4.2's table. System Control, Consumer Control and vendor
+    pages never decide a kind. Telephony only refines audio.
+  - `kinds_of_usb_device` combines a device's interfaces and usages.
+  - Deviation: a boot keyboard or mouse interface outweighs the keyboard, mouse and keypad
+    usages on the device's other interfaces; receivers keep everything. Read literally, §4.2
+    would show every wired gaming mouse (the G502 here) as "mouse, keyboard": they declare a
+    keyboard collection for macros, as gaming keyboards declare a mouse. A device without a
+    boot interface still gets them.
+  - Deviation: a FIDO collection makes a device a security key and nothing else. A YubiKey's
+    boot keyboard (it types one-time codes) and smart card are the key's own functions;
+    otherwise it would show "keyboard, security key, card reader", with a keyboard icon (the
+    icon follows the first kind).
+  - Telephony turns plain audio into a headset. Audio whose name says speaker, headphones or
+    microphone keeps that kind: the name says what it is.
+- **Where the usages come from:**
+  - Linux: `usb/descriptor.rs`, the item walker §4.2 describes, pure. Fixtures: HID 1.11's boot
+    mouse and keyboard, a FIDO key, several top-level collections, nested collections, a page
+    declared after its usage, 4-byte usages and pages, Push/Pop, locals ending at each main
+    item, long items, truncated input and every byte value as a prefix.
+  - Windows: one `DevGetObjects` query per listing over the enabled HID interfaces, with
+    UsagePage, UsageId and InstanceId. Each collection goes to the first listed device among
+    its device node's parents, at most three levels up, case ignored (`first_listed`, pure and
+    tested). Never through the container.
+  - macOS: one IOHIDDevice match per listing. Entries that are `Built-In` or whose `Transport`
+    isn't USB are skipped. The usages are `DeviceUsagePairs`, or else the primary usage. The
+    IOService parents are walked up to the IOUSBHostDevice (or IOUSBDevice), whose registry
+    entry ID is nusb's `registry_entry_id`. Only named properties are read.
+  - Each OS's `Extras::new` now takes the listing: Windows needs the instance IDs to stop at.
+- **Receivers** (`usb/mod.rs`):
+  - The table has §4.2's full list, 36 entries: phase 6's 26, plus C543 and C54D (named
+    "Logitech Lightspeed Receiver" when the OS has no name) and the older HID++ and Bluetooth
+    receivers C70A, C70E, C713, C714, C71B, C71C, C71E and C71F ("Logitech Receiver"). Phase 6
+    had left them out because their names were uncertain; detection needs them, and their
+    fallback names are generic. A test checks every ID in §4.2 is there.
+  - The "carries" column: 03F0:0AB5 and 046D:C52F carry a mouse. Other receivers show every
+    kind they declare, which the UI joins with "or".
+  - Words: the product string is split on anything but letters, digits and `.`, so "2.4G" is
+    one word. "2.4GHz" isn't "2.4g", as §4.2 lists it. `nano` and `bolt` count from 046D and
+    17EF only. The fixtures from §4.2 are there, plus a few more.
+  - On Linux, a device the kernel split into children is a receiver, whatever its VID:PID.
+- **Devices behind a receiver, on Linux** (`usb/linux.rs`):
+  - From each listed device's sysfs folder (nusb's `sysfs_path`): its interfaces (`1-2:1.0`…),
+    the USB HID devices on them (`0003:VVVV:PPPP.NNNN`), and in each one its report descriptor,
+    its power_supply and the HID devices inside it, which are the children.
+  - Deviation in method: §4.2 scans `/sys/class/power_supply` and attaches each entry by sysfs
+    ancestry. Walking down from each device reaches the same entries under the same rows,
+    since a power_supply sits in its HID device's folder, without matching ancestry. A driver
+    that put its power_supply elsewhere would be missed. **VERIFY** on Linux.
+  - Bus `0003` only; Bluetooth HID devices (`0005`) are left to the Bluetooth source.
+  - A power_supply counts when its `scope` is "Device". Deviation: also when it has no `scope`
+    file, since one in a HID device's folder can't be the system's battery. Addition: one whose
+    `present` is 0 doesn't count.
+  - Children: only `HID_ID`, `HID_PHYS` and `HID_NAME` are read from the `uevent`; `HID_UNIQ`
+    never is. The slot is the trailing `:N` of `HID_PHYS`. A child without a product ID or slot
+    can't have a stable id and doesn't show, though it still makes its receiver a receiver.
+    They are listed by slot.
+  - Name: `HID_NAME`. If it ends in ` PID:xxxx`, "Logitech " + the power_supply's `model_name`,
+    unless that already starts with "Logitech". **VERIFY** whether `model_name` ever differs
+    there: in the kernel sources as I remember them, it is the same name without "Logitech ".
+  - Shown only while the power_supply's `online` is 1 (**VERIFY**); never without a
+    power_supply. Ids: `<receiver id>/<slot>:<PID>`, with `#2` if two are equal; never
+    `HID_UNIQ` or the `.NNNN` counter. Their parent is the receiver.
+  - A child's kinds come from its own report descriptor alone. A Logitech mouse that declares a
+    keyboard too would show "mouse, keyboard". **VERIFY** on Linux how often that happens.
+  - The devices behind a hidden built-in receiver still show, as top-level rows: merge drops a
+    parent that isn't listed. Ids now count hidden built-in devices too, so the setting never
+    changes an id (phase 6 counted the shown ones only).
+- **Levels:** `capacity` (capped at 100), else the `capacity_level` word (Critical, Low,
+  Normal, High, Full); "Unknown" gives none. Addition: a device's own battery whose power_supply
+  says `online` = 0 gives no level, since the device behind the dongle is off.
+- **Logging** (§3.2, "logs one line"): a failed read logs one line per distinct message for the
+  whole run (`usb: couldn't read …`), on Windows into the shared diagnostics log. Messages name
+  no path: a power_supply folder's name can hold a device's address. A missing file, `ENODATA`
+  (a battery that hasn't reported yet) and `ENODEV` (a device leaving) are expected and not
+  logged. Phase 6's built-in checks still log nothing.
+- **What changes for the user:**
+  - Receivers show as receivers: the receiver icon, "Wireless receiver" and "mouse or
+    keyboard" ("mouse" for the HyperX dongle).
+  - Game controllers, pen tablets, headsets and security keys get their kinds.
+  - On Linux, the devices behind Logitech receivers show with their levels, and USB headsets and
+    controllers with a battery show it.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 312 tests passed (2 ignored); the Windows and Linux check
+    scripts.
+  - The two ignored tests ran here and passed. Nothing was plugged into this Mac at the time,
+    so the listing was empty and the G502 couldn't be checked. The new IOKit HID query, a
+    regular test, ran (read-only) and worked.
+  - The debug app ran in demo mode for 12 s with an empty log.
+- **Still to VERIFY**, with docs/TESTING.md:
+  - the hedgehog-case checklist on Windows (after phase 5, and again now), with the dongle as a
+    receiver carrying a mouse;
+  - on macOS, the G502 still "mouse";
+  - on Linux, a Unifying or Lightspeed receiver's devices appearing and going with `online`,
+    their names and levels, and a headset dongle's battery;
+  - on Windows, a game controller as "game controller" (the HID usage join).

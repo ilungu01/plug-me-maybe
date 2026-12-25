@@ -1,10 +1,13 @@
 //! IOKit helpers (macOS): every IORegistry service with a given property, whatever
-//! its class, with the properties the sources read from it or its parents; and one
-//! USB device's own name and port type.
+//! its class, with the properties the sources read from it or its parents; one USB
+//! device's own name and port type; and the HID usages of the USB devices. Only named
+//! properties are read, never a whole property table.
 
 use std::ffi::c_void;
 
+use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, TCFType, kCFAllocatorDefault};
+use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
@@ -12,10 +15,10 @@ use io_kit_sys::keys::kIOServicePlane;
 use io_kit_sys::ret::kIOReturnSuccess;
 use io_kit_sys::types::{io_iterator_t, io_object_t, io_registry_entry_t};
 use io_kit_sys::{
-    IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty,
-    IORegistryEntryGetParentEntry, IORegistryEntryIDMatching, IORegistryEntrySearchCFProperty,
-    IOServiceGetMatchingService, IOServiceGetMatchingServices, kIORegistryIterateParents,
-    kIORegistryIterateRecursively,
+    IOIteratorNext, IOObjectConformsTo, IOObjectRelease, IORegistryEntryCreateCFProperty,
+    IORegistryEntryGetParentEntry, IORegistryEntryGetRegistryEntryID, IORegistryEntryIDMatching,
+    IORegistryEntrySearchCFProperty, IOServiceGetMatchingService, IOServiceGetMatchingServices,
+    IOServiceMatching, kIORegistryIterateParents, kIORegistryIterateRecursively,
 };
 
 use crate::backends::macos::IoService;
@@ -111,6 +114,114 @@ pub fn usb_entry(registry_id: u64) -> Option<UsbEntry> {
     Some(UsbEntry { product, port_type })
 }
 
+/// The top-level usages of every HID device on USB that isn't built in, each with the
+/// registry entry ID of the USB device it belongs to (nusb's `registry_entry_id`).
+/// Nothing is opened: these are the properties macOS keeps for each HID device.
+pub fn usb_hid_usages() -> anyhow::Result<Vec<(u64, u16, u16)>> {
+    // SAFETY: a NUL-terminated class name; the result is +1 or null.
+    let matching = unsafe { IOServiceMatching(c"IOHIDDevice".as_ptr()) };
+    anyhow::ensure!(!matching.is_null(), "IOServiceMatching failed");
+    let mut iterator: io_iterator_t = 0;
+    // SAFETY: a valid dictionary, which the call consumes, and a valid out-param.
+    let result = unsafe {
+        IOServiceGetMatchingServices(MAIN_PORT_DEFAULT, matching.cast_const(), &mut iterator)
+    };
+    anyhow::ensure!(
+        result == kIOReturnSuccess,
+        "IOServiceGetMatchingServices failed: 0x{result:08X}"
+    );
+    let iterator = IoObject(iterator);
+    let mut found = Vec::new();
+    loop {
+        // SAFETY: a valid iterator; each returned entry is ours to release.
+        let entry = unsafe { IOIteratorNext(iterator.0) };
+        if entry == 0 {
+            break;
+        }
+        let entry = IoObject(entry);
+        let built_in = property_of(&entry, "Built-In").and_then(boolean);
+        let transport = property_of(&entry, "Transport").and_then(string);
+        if built_in == Some(true) || transport.as_deref() != Some("USB") {
+            continue;
+        }
+        let Some(device) = usb_device_above(&entry) else {
+            continue;
+        };
+        found.extend(
+            usage_pairs(&entry)
+                .into_iter()
+                .map(|(page, usage)| (device, page, usage)),
+        );
+    }
+    Ok(found)
+}
+
+/// The registry entry ID of the USB device a HID device belongs to: on a composite
+/// device, two levels up (the interface, then the device).
+fn usb_device_above(entry: &IoObject) -> Option<u64> {
+    let mut current = parent_of(entry)?;
+    for _ in 0..4 {
+        // SAFETY: a valid entry and NUL-terminated class names.
+        let usb = unsafe {
+            IOObjectConformsTo(current.0, c"IOUSBHostDevice".as_ptr()) != 0
+                || IOObjectConformsTo(current.0, c"IOUSBDevice".as_ptr()) != 0
+        };
+        if usb {
+            let mut id = 0u64;
+            // SAFETY: a valid entry and out-param.
+            let result = unsafe { IORegistryEntryGetRegistryEntryID(current.0, &mut id) };
+            return (result == kIOReturnSuccess).then_some(id);
+        }
+        current = parent_of(&current)?;
+    }
+    None
+}
+
+/// A HID device's top-level usages: `DeviceUsagePairs`, or else its primary usage.
+fn usage_pairs(entry: &IoObject) -> Vec<(u16, u16)> {
+    let pairs: Vec<(u16, u16)> = property_of(entry, "DeviceUsagePairs")
+        .and_then(|value| value.downcast::<CFArray>())
+        .map(|array| {
+            array
+                .iter()
+                .filter(|item| !item.is_null())
+                .filter_map(|item| {
+                    // SAFETY: a non-null CF object the array keeps alive; retained here.
+                    let pair = unsafe { CFType::wrap_under_get_rule(*item) };
+                    let pair = pair.downcast::<CFDictionary>()?;
+                    let page = entry_number(&pair, "DeviceUsagePage")?;
+                    let usage = entry_number(&pair, "DeviceUsage")?;
+                    Some((page, usage))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !pairs.is_empty() {
+        return pairs;
+    }
+    let primary = |key| {
+        property_of(entry, key)
+            .and_then(number)
+            .and_then(|n| u16::try_from(n).ok())
+    };
+    match (primary("PrimaryUsagePage"), primary("PrimaryUsage")) {
+        (Some(page), Some(usage)) => vec![(page, usage)],
+        _ => Vec::new(),
+    }
+}
+
+/// A 16-bit number in a CF dictionary.
+fn entry_number(dictionary: &CFDictionary, key: &'static str) -> Option<u16> {
+    let key = CFString::from_static_string(key);
+    let value = dictionary.find(key.as_CFTypeRef())?;
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: a non-null CF object the dictionary keeps alive; retained here.
+    let value = unsafe { CFType::wrap_under_get_rule(*value) };
+    number(value).and_then(|n| u16::try_from(n).ok())
+}
+
 /// The entry's first parent in the service plane: for a USB device, its port.
 fn parent_of(entry: &IoObject) -> Option<IoObject> {
     let mut parent: io_registry_entry_t = 0;
@@ -160,6 +271,10 @@ fn number(value: CFType) -> Option<i64> {
     value.downcast::<CFNumber>().and_then(|n| n.to_i64())
 }
 
+fn boolean(value: CFType) -> Option<bool> {
+    value.downcast::<CFBoolean>().map(bool::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +291,14 @@ mod tests {
                 .all(|s| s.battery_percent.is_none_or(|b| b >= 0))
         );
         battery_services().expect("IOKit query");
+    }
+
+    #[test]
+    fn hid_usages_read_without_opening_anything() {
+        // Read-only, like the listing: whatever is plugged in, the query works and
+        // every usage belongs to a USB device.
+        let usages = usb_hid_usages().expect("IOKit query");
+        assert!(usages.iter().all(|&(device, _, _)| device != 0));
     }
 
     #[test]

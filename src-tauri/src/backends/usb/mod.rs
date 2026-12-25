@@ -1,12 +1,17 @@
-//! USB devices (PLAN §4.1).
+//! USB devices (PLAN §4.1, §4.2).
 //!
 //! - `list`: the USB source. nusb's listing on every read and its plug/unplug watch,
-//!   on every OS, with each OS's extras: whether a device is built in (`linux.rs`,
-//!   `windows.rs`, `macos.rs`) and, on macOS, the device's own name.
+//!   on every OS, with each OS's extras (`linux.rs`, `windows.rs`, `macos.rs`):
+//!   whether a device is built in, its HID usages, on macOS the device's own name, and
+//!   on Linux the devices the kernel found behind a receiver and the batteries it reads.
+//! - `descriptor`: the HID report descriptor walker that Linux needs.
 //! - This file is pure: what the listing found ([`UsbInfo`]) becomes rows. It has the
-//!   hide rules, the built-in filter, names, kinds and ids, and the curated name tables.
+//!   hide rules, the built-in filter, names, kinds, receivers and ids, and the curated
+//!   tables.
 //! - `hedgehog`: on Windows, the HyperX mouse behind its dongle, a source of its own.
 
+#[cfg(any(target_os = "linux", test))]
+mod descriptor;
 #[cfg(any(windows, test))]
 pub mod hedgehog;
 #[cfg(any(target_os = "linux", test))]
@@ -20,8 +25,8 @@ mod windows;
 
 use std::collections::HashMap;
 
-use super::kind::{UsbClass, kinds_from_usb_interfaces};
-use crate::model::{Device, Kind};
+use super::kind::{HidUsage, UsbClass, kinds_from_hid_usages, kinds_of_usb_device};
+use crate::model::{Coarse, Device, Kind};
 
 pub const SOURCE: &str = "usb";
 
@@ -43,31 +48,202 @@ pub struct UsbInfo {
     pub fallback_location: String,
     /// Whether the OS says it is built in; `None` when the OS can't tell.
     pub built_in: Option<bool>,
+    /// The usages of its HID top-level collections.
+    pub hid_usages: Vec<HidUsage>,
+    /// Linux: the kernel split it into the devices behind it, so it is a receiver,
+    /// whichever of them are on.
+    pub split: bool,
+    /// Linux: the devices behind it.
+    pub children: Vec<Child>,
+    /// Linux: a battery the device reports itself (a headset's dongle, a wired
+    /// controller).
+    pub battery: Option<PowerSupply>,
 }
 
-/// The rows of the listed devices, in listing order. Hubs, billboards and Bluetooth
-/// radios never show; built-in devices only when `show_built_in` is on. Ids that are
-/// still equal get `#2`, `#3`… in listing order.
+/// A device the Linux kernel found behind a receiver (PLAN §4.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Child {
+    /// The receiver's slot for it: the trailing `:N` of its `HID_PHYS`.
+    pub slot: u8,
+    /// From its `HID_ID`.
+    pub product_id: u16,
+    /// Its `HID_NAME`, which the HID++ driver replaces with the device's own name.
+    pub name: String,
+    pub usages: Vec<HidUsage>,
+    /// Its power_supply, if the kernel made one.
+    pub power: Option<PowerSupply>,
+}
+
+/// A power_supply the kernel made for a HID device (scope "Device"), as sysfs gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PowerSupply {
+    /// `online`: whether the device is on. A receiver's child stays in sysfs while it
+    /// is off.
+    pub online: Option<bool>,
+    /// `capacity`, in %.
+    pub capacity: Option<u8>,
+    /// `capacity_level`, the word some devices give instead.
+    pub level: Option<String>,
+    /// `model_name`.
+    pub model_name: Option<String>,
+}
+
+/// The rows of the listed devices, in listing order, each receiver followed by the
+/// devices behind it that are on. Hubs, billboards and Bluetooth radios never show;
+/// built-in devices only when `show_built_in` is on, though the devices behind a
+/// built-in receiver still show. Ids that are still equal get `#2`, `#3`… in listing
+/// order, counting hidden built-in devices too, so the setting never changes an id.
 pub fn devices(infos: &[UsbInfo], show_built_in: bool) -> Vec<Device> {
     let mut seen: HashMap<String, usize> = HashMap::new();
-    infos
-        .iter()
-        .filter(|info| !always_hidden(info))
-        .filter(|info| show_built_in || info.built_in != Some(true))
-        .map(|info| {
-            let base = id(info);
-            let count = seen.entry(base.clone()).or_default();
-            *count += 1;
-            let id = match *count {
-                1 => base,
-                n => format!("{base}#{n}"),
-            };
-            let product = product(info);
-            let kinds = kinds_from_usb_interfaces(&info.interfaces, info.class, product);
-            let name = product.map_or_else(|| fallback_name(info, &kinds), str::to_owned);
-            Device::new(id, name, None, SOURCE).usb().kinds(kinds)
+    let mut rows = Vec::new();
+    for info in infos.iter().filter(|info| !always_hidden(info)) {
+        let id = unique(&mut seen, id(info));
+        if show_built_in || info.built_in != Some(true) {
+            rows.push(row(info, &id));
+        }
+        for child in &info.children {
+            let child_id = format!("{id}/{}:{:04X}", child.slot, child.product_id);
+            let child_id = unique(&mut seen, child_id);
+            rows.extend(child_row(child, child_id, &id));
+        }
+    }
+    rows
+}
+
+/// `base`, or `base#2`, `base#3`… when it was given out before.
+fn unique(seen: &mut HashMap<String, usize>, base: String) -> String {
+    let count = seen.entry(base.clone()).or_default();
+    *count += 1;
+    match *count {
+        1 => base,
+        n => format!("{base}#{n}"),
+    }
+}
+
+/// A listed device's row. A receiver carries the kind the table knows, or else may
+/// carry any kind it declares ("mouse or keyboard").
+fn row(info: &UsbInfo, id: &str) -> Device {
+    let product = product(info);
+    let known = known_receiver(info.vendor_id, info.product_id);
+    let receiver = known.is_some() || info.split || named_receiver(info.vendor_id, product);
+    let kinds = match known.and_then(|(_, carries)| carries) {
+        Some(kind) => vec![kind],
+        None => kinds_of_usb_device(
+            &info.interfaces,
+            info.class,
+            product,
+            &info.hid_usages,
+            receiver,
+        ),
+    };
+    let name = product.map_or_else(|| fallback_name(info, &kinds), str::to_owned);
+    // A battery whose device is off (`online` = 0) has no level worth showing.
+    let battery = info
+        .battery
+        .as_ref()
+        .filter(|power| power.online != Some(false));
+    let (battery, coarse) = level(battery);
+    let mut device = Device::new(id, name, battery, SOURCE).usb().kinds(kinds);
+    if receiver {
+        device = device.receiver();
+    }
+    if let Some(coarse) = coarse {
+        device = device.coarse(coarse);
+    }
+    device
+}
+
+/// A device behind a receiver, with the id `<receiver id>/<slot>:<PID>`, shown only
+/// while its power_supply says it is on: the kernel keeps it while it is off, and
+/// without a power_supply there's no telling.
+fn child_row(child: &Child, id: String, receiver_id: &str) -> Option<Device> {
+    let power = child.power.as_ref()?;
+    if power.online != Some(true) {
+        return None;
+    }
+    let (battery, coarse) = level(Some(power));
+    let mut device = Device::new(id, child_name(child), battery, SOURCE)
+        .usb()
+        .kinds(kinds_from_hid_usages(&child.usages))
+        .parent(receiver_id);
+    if let Some(coarse) = coarse {
+        device = device.coarse(coarse);
+    }
+    Some(device)
+}
+
+/// The child's `HID_NAME`. When the HID++ driver couldn't read the device's name, it
+/// is left as "… PID:xxxx": then "Logitech " and the power_supply's model name (as it
+/// is, if it already starts with "Logitech").
+fn child_name(child: &Child) -> String {
+    let name = child.name.trim();
+    let model = child
+        .power
+        .as_ref()
+        .and_then(|power| power.model_name.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    let unnamed = name.rsplit(' ').next().is_some_and(|last| {
+        last.len() == 8
+            && last.starts_with("PID:")
+            && last[4..].bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    match model {
+        Some(model) if (unnamed || name.is_empty()) && model.starts_with("Logitech") => {
+            model.to_owned()
+        }
+        Some(model) if unnamed || name.is_empty() => format!("Logitech {model}"),
+        _ if name.is_empty() => "Wireless device".to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+/// A power_supply's level: `capacity` in %, or else its `capacity_level` word.
+/// "Unknown", or nothing, gives no level.
+fn level(power: Option<&PowerSupply>) -> (Option<u8>, Option<Coarse>) {
+    let Some(power) = power else {
+        return (None, None);
+    };
+    if let Some(capacity) = power.capacity {
+        return (Some(capacity.min(100)), None);
+    }
+    let coarse = match power.level.as_deref().map(str::trim) {
+        Some("Critical") => Some(Coarse::Critical),
+        Some("Low") => Some(Coarse::Low),
+        Some("Normal") => Some(Coarse::Normal),
+        Some("High") => Some(Coarse::High),
+        Some("Full") => Some(Coarse::Full),
+        _ => None,
+    };
+    (None, coarse)
+}
+
+/// Whether the product string calls the device a receiver (PLAN §4.2): one of the
+/// whole words "receiver", "dongle", "transceiver", "2.4g", "unifying" or "lightspeed",
+/// case ignored. "nano" and "bolt" count only from Logitech or Lenovo, whose receivers
+/// use them; whole words, so "Thunderbolt" never does. Never from the interfaces
+/// alone: a wired gaming mouse declares a keyboard and a mouse too.
+fn named_receiver(vendor: u16, product: Option<&str>) -> bool {
+    const WORDS: &[&str] = &[
+        "receiver",
+        "dongle",
+        "transceiver",
+        "2.4g",
+        "unifying",
+        "lightspeed",
+    ];
+    const MAKER_WORDS: &[&str] = &["nano", "bolt"];
+    const MAKERS: &[u16] = &[0x046D, 0x17EF];
+    let Some(product) = product else {
+        return false;
+    };
+    product
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        .map(|word| word.trim_matches('.'))
+        .any(|word| {
+            WORDS.contains(&word) || (MAKERS.contains(&vendor) && MAKER_WORDS.contains(&word))
         })
-        .collect()
 }
 
 /// Never shown: hubs (USB 3 hubs are listed twice), billboard devices (the status
@@ -112,12 +288,19 @@ fn product(info: &UsbInfo) -> Option<&str> {
 /// A name for a device the OS has none for: the curated one for its VID:PID, then
 /// "<vendor> <kind>", then "USB device VVVV:PPPP".
 fn fallback_name(info: &UsbInfo, kinds: &[Kind]) -> String {
-    if let Some(name) = receiver_name(info.vendor_id, info.product_id) {
+    if let Some((name, _)) = known_receiver(info.vendor_id, info.product_id) {
         return name.to_owned();
     }
     match (vendor(info.vendor_id), kinds.first()) {
         (Some(vendor), Some(kind)) => format!("{vendor} {}", kind.label()),
         _ => format!("USB device {:04X}:{:04X}", info.vendor_id, info.product_id),
+    }
+}
+
+/// Adds a usage unless it is there already.
+fn add_usage(usages: &mut Vec<HidUsage>, usage: HidUsage) {
+    if !usages.contains(&usage) {
+        usages.push(usage);
     }
 }
 
@@ -137,43 +320,56 @@ fn vendor(id: u16) -> Option<&'static str> {
         .map(|i| VENDORS[i].1)
 }
 
-fn receiver_name(vendor: u16, product: u16) -> Option<&'static str> {
+/// A receiver in the table: its name for when the OS has none, and what it carries.
+fn known_receiver(vendor: u16, product: u16) -> Option<(&'static str, Option<Kind>)> {
     RECEIVERS
-        .iter()
-        .find(|&&(v, p, _)| (v, p) == (vendor, product))
-        .map(|&(_, _, name)| name)
+        .binary_search_by_key(&(vendor, product), |&(v, p, _, _)| (v, p))
+        .ok()
+        .map(|i| (RECEIVERS[i].2, RECEIVERS[i].3))
 }
 
-/// Wireless receivers, with a name for when the OS has none: the HyperX dongle, and
-/// the receivers the kernel's `hid-logitech-dj.c` and Solaar's receiver list name (the
-/// IDs only). Phase 7 also marks them as receivers (PLAN §4.2). Sorted.
-const RECEIVERS: &[(u16, u16, &str)] = &[
-    (0x03F0, 0x0AB5, "HyperX wireless dongle"),
-    (0x046D, 0xC513, "Logitech 27 MHz Receiver"),
-    (0x046D, 0xC517, "Logitech 27 MHz Receiver"),
-    (0x046D, 0xC518, "Logitech Nano Receiver"),
-    (0x046D, 0xC51A, "Logitech Nano Receiver"),
-    (0x046D, 0xC51B, "Logitech Receiver"),
-    (0x046D, 0xC521, "Logitech Nano Receiver"),
-    (0x046D, 0xC525, "Logitech Nano Receiver"),
-    (0x046D, 0xC526, "Logitech Nano Receiver"),
-    (0x046D, 0xC52B, "Logitech Unifying Receiver"),
-    (0x046D, 0xC52E, "Logitech Nano Receiver"),
-    (0x046D, 0xC52F, "Logitech Nano Receiver"),
-    (0x046D, 0xC531, "Logitech Nano Receiver"),
-    (0x046D, 0xC532, "Logitech Unifying Receiver"),
-    (0x046D, 0xC534, "Logitech Nano Receiver"),
-    (0x046D, 0xC535, "Logitech Nano Receiver"),
-    (0x046D, 0xC537, "Logitech Nano Receiver"),
-    (0x046D, 0xC539, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC53A, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC53D, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC53F, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC541, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC545, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC547, "Logitech Lightspeed Receiver"),
-    (0x046D, 0xC548, "Logitech Bolt Receiver"),
-    (0x17EF, 0x6042, "Lenovo Nano Receiver"),
+/// Wireless receivers (PLAN §4.2): the HyperX dongle, and the receivers the kernel's
+/// `hid-ids.h` and `hid-logitech-dj.c` and Solaar's `base_usb.py` name (the IDs only;
+/// Solaar is GPL). Each has a name for when the OS has none, and the kind it carries
+/// when that is known: most receivers declare a keyboard and a mouse whatever they
+/// serve. Sorted.
+const RECEIVERS: &[(u16, u16, &str, Option<Kind>)] = &[
+    (0x03F0, 0x0AB5, "HyperX wireless dongle", Some(Kind::Mouse)),
+    (0x046D, 0xC513, "Logitech 27 MHz Receiver", None),
+    (0x046D, 0xC517, "Logitech 27 MHz Receiver", None),
+    (0x046D, 0xC518, "Logitech Nano Receiver", None),
+    (0x046D, 0xC51A, "Logitech Nano Receiver", None),
+    (0x046D, 0xC51B, "Logitech Receiver", None),
+    (0x046D, 0xC521, "Logitech Nano Receiver", None),
+    (0x046D, 0xC525, "Logitech Nano Receiver", None),
+    (0x046D, 0xC526, "Logitech Nano Receiver", None),
+    (0x046D, 0xC52B, "Logitech Unifying Receiver", None),
+    (0x046D, 0xC52E, "Logitech Nano Receiver", None),
+    (0x046D, 0xC52F, "Logitech Nano Receiver", Some(Kind::Mouse)),
+    (0x046D, 0xC531, "Logitech Nano Receiver", None),
+    (0x046D, 0xC532, "Logitech Unifying Receiver", None),
+    (0x046D, 0xC534, "Logitech Nano Receiver", None),
+    (0x046D, 0xC535, "Logitech Nano Receiver", None),
+    (0x046D, 0xC537, "Logitech Nano Receiver", None),
+    (0x046D, 0xC539, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC53A, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC53D, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC53F, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC541, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC543, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC545, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC547, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC548, "Logitech Bolt Receiver", None),
+    (0x046D, 0xC54D, "Logitech Lightspeed Receiver", None),
+    (0x046D, 0xC70A, "Logitech Receiver", None),
+    (0x046D, 0xC70E, "Logitech Receiver", None),
+    (0x046D, 0xC713, "Logitech Receiver", None),
+    (0x046D, 0xC714, "Logitech Receiver", None),
+    (0x046D, 0xC71B, "Logitech Receiver", None),
+    (0x046D, 0xC71C, "Logitech Receiver", None),
+    (0x046D, 0xC71E, "Logitech Receiver", None),
+    (0x046D, 0xC71F, "Logitech Receiver", None),
+    (0x17EF, 0x6042, "Lenovo Nano Receiver", None),
 ];
 
 /// Short brand names by USB vendor ID, for "<vendor> <kind>" when the OS has no name
@@ -488,6 +684,318 @@ mod tests {
         // A known receiver keeps the name the OS gives it.
         let receiver = usb(0x046D, 0xC52B, "USB Receiver", &[1]);
         assert_eq!(devices(&[receiver], false)[0].name, "USB Receiver");
+    }
+
+    /// A Unifying receiver's interfaces: a boot keyboard, a boot mouse, HID++.
+    const UNIFYING: &[(u8, u8, u8)] = &[(0x03, 0x01, 0x01), (0x03, 0x01, 0x02), (0x03, 0x00, 0x00)];
+
+    #[test]
+    fn a_receiver_may_carry_any_kind_it_declares() {
+        let receiver = with_interfaces(usb(0x046D, 0xC52B, "USB Receiver", &[2]), UNIFYING);
+        let row = &devices(&[receiver], false)[0];
+        assert!(row.receiver);
+        assert_eq!(row.name, "USB Receiver");
+        assert_eq!(row.kinds, [Kind::Mouse, Kind::Keyboard]);
+        assert_eq!(row.kinds_text(), "mouse or keyboard");
+    }
+
+    #[test]
+    fn a_receiver_in_the_table_carries_what_the_table_says() {
+        // HyperX's dongle declares a keyboard too; it serves a mouse.
+        let hyperx = with_interfaces(
+            usb(0x03F0, 0x0AB5, "HyperX Pulsefire Haste 2 Wireless", &[1]),
+            UNIFYING,
+        );
+        let nano = with_interfaces(usb(0x046D, 0xC52F, "USB Receiver", &[2]), UNIFYING);
+        for row in devices(&[hyperx, nano], false) {
+            assert!(row.receiver, "{}", row.name);
+            assert_eq!(row.kinds, [Kind::Mouse], "{}", row.name);
+        }
+    }
+
+    #[test]
+    fn every_receiver_in_the_plan_is_in_the_table() {
+        let logitech = [
+            0xC52B, 0xC532, 0xC548, 0xC52F, 0xC534, 0xC518, 0xC51A, 0xC51B, 0xC521, 0xC525, 0xC526,
+            0xC52E, 0xC531, 0xC535, 0xC537, 0xC539, 0xC53A, 0xC53D, 0xC53F, 0xC541, 0xC543, 0xC545,
+            0xC547, 0xC54D, 0xC513, 0xC517, 0xC70A, 0xC70E, 0xC713, 0xC714, 0xC71B, 0xC71C, 0xC71E,
+            0xC71F,
+        ];
+        let others = [(0x17EF, 0x6042), (0x03F0, 0x0AB5)];
+        let ids = logitech.map(|pid| (0x046D, pid)).into_iter().chain(others);
+        for (vendor, product) in ids {
+            assert!(
+                known_receiver(vendor, product).is_some(),
+                "{vendor:04X}:{product:04X}"
+            );
+        }
+        assert_eq!(RECEIVERS.len(), logitech.len() + others.len());
+    }
+
+    #[test]
+    fn receivers_are_named_by_whole_words() {
+        let receiver = |vendor, name: &str| {
+            let info = with_interfaces(usb(vendor, 0x9999, name, &[1]), UNIFYING);
+            devices(&[info], false)[0].receiver
+        };
+        // From any maker.
+        assert!(receiver(0x25A7, "2.4G Wireless Receiver"));
+        assert!(receiver(0x1D57, "2.4G Mouse"));
+        assert!(receiver(0x3151, "usb-dongle-123"));
+        assert!(receiver(0x1915, "nRF24 Transceiver"));
+        assert!(receiver(0x046D, "USB Receiver"));
+        assert!(receiver(0x046D, "UNIFYING"));
+        assert!(receiver(0x046D, "Lightspeed/Bolt"));
+        // "nano" and "bolt" from Logitech and Lenovo only.
+        assert!(receiver(0x046D, "Nano"));
+        assert!(receiver(0x17EF, "Lenovo Bolt"));
+        assert!(!receiver(0x2C97, "Nano S"));
+        assert!(!receiver(0x2341, "Arduino Nano"));
+        // Whole words only.
+        assert!(!receiver(0x17EF, "ThinkPad Thunderbolt 4 Dock"));
+        assert!(!receiver(0x046D, "Thunderbolt 4 Dock"));
+        assert!(!receiver(0x1A2C, "Receivers Hub Mouse"));
+        assert!(!receiver(0x1A2C, "2.4GHz Mouse"));
+        // Never from the interfaces alone: a wired gaming mouse declares the same.
+        assert!(!receiver(0x046D, "G502 HERO Gaming Mouse"));
+    }
+
+    #[test]
+    fn a_device_the_kernel_split_is_a_receiver() {
+        let mut split = with_interfaces(usb(0x1234, 0x5678, "Wireless Device", &[1]), UNIFYING);
+        split.split = true;
+        let row = &devices(&[split], false)[0];
+        assert!(row.receiver);
+        assert_eq!(row.kinds_text(), "mouse or keyboard");
+    }
+
+    fn power(online: Option<bool>, capacity: Option<u8>, level: Option<&str>) -> PowerSupply {
+        PowerSupply {
+            online,
+            capacity,
+            level: level.map(str::to_owned),
+            model_name: None,
+        }
+    }
+
+    fn child(slot: u8, product_id: u16, name: &str, power: Option<PowerSupply>) -> Child {
+        Child {
+            slot,
+            product_id,
+            name: name.into(),
+            usages: vec![HidUsage::new(0x01, 0x02)],
+            power,
+        }
+    }
+
+    #[test]
+    fn the_devices_behind_a_receiver_show_under_it_while_on() {
+        let mut receiver = with_interfaces(usb(0x046D, 0xC52B, "USB Receiver", &[2]), UNIFYING);
+        receiver.split = true;
+        let mut keyboard = child(
+            2,
+            0x4023,
+            "Logitech K400",
+            Some(power(Some(true), None, None)),
+        );
+        keyboard.usages = vec![HidUsage::new(0x01, 0x06), HidUsage::new(0x0C, 0x01)];
+        receiver.children = vec![
+            child(
+                1,
+                0x4082,
+                "Logitech MX Master 3",
+                Some(power(Some(true), Some(80), None)),
+            ),
+            keyboard,
+            // Off: the kernel keeps it.
+            child(
+                3,
+                0x405E,
+                "Logitech M720",
+                Some(power(Some(false), Some(50), None)),
+            ),
+            // No power_supply: no telling.
+            child(4, 0x4051, "Logitech M510", None),
+        ];
+        let rows = devices(&[receiver], false);
+        assert_eq!(
+            summary(&rows),
+            [
+                ("usb:046D:C52B@001-2".into(), "USB Receiver".into()),
+                (
+                    "usb:046D:C52B@001-2/1:4082".into(),
+                    "Logitech MX Master 3".into()
+                ),
+                ("usb:046D:C52B@001-2/2:4023".into(), "Logitech K400".into()),
+            ]
+        );
+        let (mouse, keyboard) = (&rows[1], &rows[2]);
+        assert_eq!(mouse.parent.as_deref(), Some("usb:046D:C52B@001-2"));
+        assert_eq!(mouse.kinds, [Kind::Mouse]);
+        assert_eq!(mouse.battery, Some(80));
+        assert!(!mouse.receiver);
+        assert_eq!(mouse.transport, Transport::Usb);
+        assert_eq!(keyboard.kinds, [Kind::Keyboard]);
+        assert_eq!(keyboard.battery, None);
+    }
+
+    #[test]
+    fn a_child_without_its_name_is_named_from_its_model() {
+        let mut supply = power(Some(true), None, None);
+        supply.model_name = Some("MX Anywhere 3".into());
+        let unnamed = child(
+            1,
+            0x4090,
+            "Logitech Wireless Device PID:4090",
+            Some(supply.clone()),
+        );
+        assert_eq!(child_name(&unnamed), "Logitech MX Anywhere 3");
+        // The kernel's own name wins.
+        let named = child(1, 0x4090, "Logitech MX Anywhere 3S", Some(supply));
+        assert_eq!(child_name(&named), "Logitech MX Anywhere 3S");
+        // No model name: the kernel's name as it is.
+        let bare = child(1, 0x4090, "Logitech Wireless Device PID:4090", None);
+        assert_eq!(child_name(&bare), "Logitech Wireless Device PID:4090");
+        // "PID:" followed by something else isn't the placeholder.
+        let mut odd = power(Some(true), None, None);
+        odd.model_name = Some("Pebble".into());
+        let pid_word = child(1, 0x4090, "Mouse PID:XYZW", Some(odd));
+        assert_eq!(child_name(&pid_word), "Mouse PID:XYZW");
+        // A model name with the brand in it isn't doubled.
+        let mut branded = power(Some(true), None, None);
+        branded.model_name = Some("Logitech Pebble".into());
+        let unnamed = child(
+            1,
+            0x4090,
+            "Logitech Wireless Device PID:4090",
+            Some(branded),
+        );
+        assert_eq!(child_name(&unnamed), "Logitech Pebble");
+        // Nothing at all.
+        assert_eq!(child_name(&child(1, 0x4090, " ", None)), "Wireless device");
+    }
+
+    #[test]
+    fn twin_children_get_unique_ids() {
+        let on = || Some(power(Some(true), Some(50), None));
+        let mut receiver = usb(0x046D, 0xC52B, "USB Receiver", &[2]);
+        receiver.children = vec![
+            child(1, 0x4082, "Mouse", on()),
+            child(1, 0x4082, "Mouse", on()),
+        ];
+        let ids: Vec<String> = devices(&[receiver], false)
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "usb:046D:C52B@001-2",
+                "usb:046D:C52B@001-2/1:4082",
+                "usb:046D:C52B@001-2/1:4082#2"
+            ]
+        );
+    }
+
+    #[test]
+    fn levels_come_from_capacity_or_the_level_word() {
+        let cases: &[(PowerSupply, Option<u8>, Option<Coarse>)] = &[
+            (power(Some(true), Some(42), Some("Low")), Some(42), None),
+            (power(Some(true), Some(250), None), Some(100), None),
+            (
+                power(Some(true), None, Some("Critical")),
+                None,
+                Some(Coarse::Critical),
+            ),
+            (
+                power(Some(true), None, Some("Low")),
+                None,
+                Some(Coarse::Low),
+            ),
+            (
+                power(Some(true), None, Some("Normal")),
+                None,
+                Some(Coarse::Normal),
+            ),
+            (
+                power(Some(true), None, Some("High")),
+                None,
+                Some(Coarse::High),
+            ),
+            (
+                power(Some(true), None, Some("Full")),
+                None,
+                Some(Coarse::Full),
+            ),
+            (power(Some(true), None, Some("Unknown")), None, None),
+            (power(Some(true), None, None), None, None),
+        ];
+        for (supply, battery, coarse) in cases {
+            assert_eq!(level(Some(supply)), (*battery, *coarse), "{supply:?}");
+            let mut receiver = usb(0x046D, 0xC52B, "USB Receiver", &[2]);
+            receiver.children = vec![child(1, 0x4082, "Mouse", Some(supply.clone()))];
+            let mouse = &devices(&[receiver], false)[1];
+            assert_eq!((mouse.battery, mouse.coarse), (*battery, *coarse));
+        }
+    }
+
+    #[test]
+    fn a_device_reporting_its_own_battery_has_it_on_its_row() {
+        let mut headset = with_interfaces(
+            usb(0x1038, 0x12AD, "SteelSeries Arctis 7", &[1]),
+            &[(0x01, 0x01, 0x00), (0x01, 0x02, 0x00), (0x03, 0x00, 0x00)],
+        );
+        headset.battery = Some(power(None, Some(65), None));
+        let row = &devices(std::slice::from_ref(&headset), false)[0];
+        assert_eq!(row.battery, Some(65));
+        assert!(!row.receiver);
+        // The headset is off: the dongle stays, without a level.
+        headset.battery = Some(power(Some(false), Some(65), Some("Normal")));
+        let row = &devices(&[headset], false)[0];
+        assert_eq!((row.battery, row.coarse), (None, None));
+    }
+
+    #[test]
+    fn a_hidden_built_in_receiver_keeps_the_devices_behind_it() {
+        let mut receiver = usb(0x046D, 0xC52B, "USB Receiver", &[2]);
+        receiver.built_in = Some(true);
+        receiver.children = vec![child(
+            1,
+            0x4082,
+            "Mouse",
+            Some(power(Some(true), Some(9), None)),
+        )];
+        let rows = devices(std::slice::from_ref(&receiver), false);
+        assert_eq!(
+            summary(&rows),
+            [("usb:046D:C52B@001-2/1:4082".into(), "Mouse".into())]
+        );
+        assert_eq!(devices(&[receiver], true).len(), 2);
+    }
+
+    #[test]
+    fn hidden_built_in_devices_still_count_for_ids() {
+        // Twins without a port chain: the setting doesn't move the visible one's id.
+        let mut built_in = usb(0x046D, 0xC52B, "USB Receiver", &[]);
+        built_in.built_in = Some(true);
+        let external = usb(0x046D, 0xC52B, "USB Receiver", &[]);
+        let infos = [built_in, external];
+        let last_id = |show| devices(&infos, show).last().map(|d| d.id.clone());
+        assert_eq!(last_id(false), last_id(true));
+        assert_eq!(last_id(false).as_deref(), Some("usb:046D:C52B@addr9#2"));
+    }
+
+    #[test]
+    fn hid_usages_decide_kinds_the_interfaces_dont() {
+        let mut pad = with_interfaces(
+            usb(0x054C, 0x0CE6, "Wireless Controller", &[1]),
+            &[(0x01, 0x01, 0x00), (0x01, 0x02, 0x00), (0x03, 0x00, 0x00)],
+        );
+        pad.hid_usages = vec![HidUsage::new(0x01, 0x05)];
+        assert_eq!(
+            devices(&[pad], false)[0].kinds,
+            [Kind::Gamepad, Kind::Audio]
+        );
     }
 
     #[test]

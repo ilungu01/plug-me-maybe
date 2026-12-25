@@ -1,10 +1,12 @@
-//! What a device is, from what it declares (PLAN §4.1): pure tables shared by the
-//! sources.
+//! What a device is, from what it declares (PLAN §4.1, §4.2): pure tables shared by
+//! the sources.
 //!
-//! USB: each interface's class, subclass and protocol, or the device's own when it has
-//! no interfaces. A few kinds need the name too: an audio interface may belong to a
-//! headset, headphones, a speaker or a microphone, and a still-image interface to a
-//! camera or a phone.
+//! - USB: each interface's class, subclass and protocol, or the device's own when it
+//!   has no interfaces. A few kinds need the name too: an audio interface may belong to
+//!   a headset, headphones, a speaker or a microphone, and a still-image interface to a
+//!   camera or a phone.
+//! - HID: the usages of the top-level collections, which say what a HID interface that
+//!   isn't a boot keyboard or mouse is: a gamepad, a pen tablet, a security key…
 
 use crate::model::Kind;
 
@@ -24,6 +26,84 @@ impl UsbClass {
             protocol,
         }
     }
+}
+
+/// A HID top-level collection's usage page and usage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct HidUsage {
+    pub page: u16,
+    pub usage: u16,
+}
+
+impl HidUsage {
+    pub const fn new(page: u16, usage: u16) -> Self {
+        Self { page, usage }
+    }
+}
+
+/// The Telephony usage page: a headset's call buttons.
+const TELEPHONY: u16 = 0x0B;
+/// The FIDO Alliance usage page: a U2F/FIDO2 authenticator.
+const FIDO: u16 = 0xF1D0;
+
+/// The kinds a USB device declares through its interfaces and its HID usages together
+/// (each kind once, in [`Kind`] order):
+/// - a FIDO collection makes it a security key and nothing else: a YubiKey's keyboard
+///   (it types one-time codes) and smart card are the key's own functions;
+/// - the Telephony page turns plain audio into a headset: those are its call buttons.
+///   Audio named a speaker, headphones or a microphone keeps that kind;
+/// - a boot keyboard or mouse interface says what the device is: the keyboard
+///   collection a gaming mouse adds for macros, or the mouse collection of a gaming
+///   keyboard, doesn't count. A receiver keeps every kind it declares, since it may
+///   carry any of them.
+pub fn kinds_of_usb_device(
+    interfaces: &[UsbClass],
+    device: UsbClass,
+    name: Option<&str>,
+    usages: &[HidUsage],
+    receiver: bool,
+) -> Vec<Kind> {
+    if usages.iter().any(|u| u.page == FIDO) {
+        return vec![Kind::SecurityKey];
+    }
+    let mut kinds = kinds_from_usb_interfaces(interfaces, device, name);
+    if usages.iter().any(|u| u.page == TELEPHONY)
+        && let Some(audio) = kinds.iter_mut().find(|k| **k == Kind::Audio)
+    {
+        *audio = Kind::Headset;
+    }
+    let boot = interfaces
+        .iter()
+        .any(|i| i.class == 0x03 && i.subclass == 0x01 && matches!(i.protocol, 0x01 | 0x02));
+    kinds.extend(kinds_from_hid_usages(usages).into_iter().filter(|kind| {
+        receiver || !boot || !matches!(kind, Kind::Mouse | Kind::Keyboard | Kind::Keypad)
+    }));
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
+/// The kinds HID top-level usages declare (PLAN §4.2), each once, in [`Kind`] order.
+/// System Control, Consumer Control and vendor pages never decide a kind, and Telephony
+/// only refines audio ([`kinds_of_usb_device`]).
+pub fn kinds_from_hid_usages(usages: &[HidUsage]) -> Vec<Kind> {
+    let mut kinds: Vec<Kind> = usages
+        .iter()
+        .filter_map(|u| match (u.page, u.usage) {
+            (0x01, 0x02) => Some(Kind::Mouse),
+            (0x01, 0x04) => Some(Kind::Joystick),
+            (0x01, 0x05) => Some(Kind::Gamepad),
+            (0x01, 0x06) => Some(Kind::Keyboard),
+            (0x01, 0x07) => Some(Kind::Keypad),
+            (0x0D, 0x02) => Some(Kind::PenTablet),
+            (0x0D, 0x05) => Some(Kind::Touchpad),
+            (FIDO, _) => Some(Kind::SecurityKey),
+            _ => None,
+        })
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
 }
 
 /// The kinds a USB device declares: those of its interfaces, or of its own class when
@@ -56,7 +136,7 @@ pub fn kinds_from_usb_interfaces(
 /// interface, so its audio is a webcam's microphone.
 fn kind_of_interface(c: UsbClass, video: bool, has: &dyn Fn(&str) -> bool) -> Option<Kind> {
     match (c.class, c.subclass, c.protocol) {
-        // HID boot devices. Other HID interfaces need their usages (phase 7).
+        // HID boot devices. Other HID interfaces need their usages (`kinds_of_usb_device`).
         (0x03, 0x01, 0x01) => Some(Kind::Keyboard),
         (0x03, 0x01, 0x02) => Some(Kind::Mouse),
         (0x01, _, _) => Some(audio_kind(video, has)),
@@ -209,6 +289,161 @@ mod tests {
         assert_eq!(
             kinds(&webcam, "HD Webcam C615"),
             [Kind::Webcam, Kind::Microphone]
+        );
+    }
+
+    fn usages(pairs: &[(u16, u16)]) -> Vec<HidUsage> {
+        pairs.iter().map(|&(p, u)| HidUsage::new(p, u)).collect()
+    }
+
+    #[test]
+    fn hid_usages_map_to_kinds() {
+        let cases: &[((u16, u16), Option<Kind>)] = &[
+            ((0x01, 0x02), Some(Kind::Mouse)),
+            ((0x01, 0x04), Some(Kind::Joystick)),
+            ((0x01, 0x05), Some(Kind::Gamepad)),
+            ((0x01, 0x06), Some(Kind::Keyboard)),
+            ((0x01, 0x07), Some(Kind::Keypad)),
+            ((0x0D, 0x02), Some(Kind::PenTablet)),
+            ((0x0D, 0x05), Some(Kind::Touchpad)),
+            ((0xF1D0, 0x01), Some(Kind::SecurityKey)),
+            // Never on their own: System Control, Consumer Control, vendor pages.
+            ((0x01, 0x80), None),
+            ((0x0C, 0x01), None),
+            ((0xFF00, 0x01), None),
+            ((0xFFC0, 0x0001), None),
+            ((0x0B, 0x05), None),
+            ((0x01, 0x01), None),
+        ];
+        for &(pair, expected) in cases {
+            assert_eq!(
+                kinds_from_hid_usages(&usages(&[pair])),
+                Vec::from_iter(expected),
+                "{pair:04X?}"
+            );
+        }
+    }
+
+    #[test]
+    fn usages_add_to_the_interfaces_kinds() {
+        // A gamepad: one HID interface that isn't a boot device.
+        let hid = [UsbClass::new(0x03, 0x00, 0x00)];
+        assert_eq!(
+            kinds_of_usb_device(
+                &hid,
+                NONE,
+                Some("Controller"),
+                &usages(&[(0x01, 0x05)]),
+                false
+            ),
+            [Kind::Gamepad]
+        );
+        // A mouse that isn't a boot mouse.
+        assert_eq!(
+            kinds_of_usb_device(&hid, NONE, None, &usages(&[(0x01, 0x02)]), false),
+            [Kind::Mouse]
+        );
+        // A keyboard's media keys add nothing.
+        let keyboard = [
+            UsbClass::new(0x03, 0x01, 0x01),
+            UsbClass::new(0x03, 0x00, 0x00),
+        ];
+        let media = usages(&[(0x01, 0x06), (0x0C, 0x01), (0x01, 0x80)]);
+        assert_eq!(
+            kinds_of_usb_device(&keyboard, NONE, None, &media, false),
+            [Kind::Keyboard]
+        );
+        // A pen tablet that also offers a mouse mode, without boot interfaces.
+        assert_eq!(
+            kinds_of_usb_device(
+                &hid,
+                NONE,
+                None,
+                &usages(&[(0x0D, 0x02), (0x01, 0x02)]),
+                false
+            ),
+            [Kind::Mouse, Kind::PenTablet]
+        );
+    }
+
+    #[test]
+    fn a_fido_collection_makes_a_security_key() {
+        // A YubiKey: a boot keyboard (it types one-time codes), FIDO, a smart card.
+        let key = [
+            UsbClass::new(0x03, 0x01, 0x01),
+            UsbClass::new(0x03, 0x00, 0x00),
+            UsbClass::new(0x0B, 0x00, 0x00),
+        ];
+        let fido = usages(&[(0x01, 0x06), (0xF1D0, 0x01)]);
+        assert_eq!(
+            kinds_of_usb_device(&key, NONE, Some("YubiKey OTP+FIDO+CCID"), &fido, false),
+            [Kind::SecurityKey]
+        );
+        // Without FIDO, a smart-card reader stays one.
+        let reader = [UsbClass::new(0x0B, 0x00, 0x00)];
+        assert_eq!(
+            kinds_of_usb_device(&reader, NONE, None, &[], false),
+            [Kind::CardReader]
+        );
+    }
+
+    #[test]
+    fn a_boot_interface_outweighs_macro_collections() {
+        let boot_mouse = UsbClass::new(0x03, 0x01, 0x02);
+        let boot_keyboard = UsbClass::new(0x03, 0x01, 0x01);
+        let other = UsbClass::new(0x03, 0x00, 0x00);
+        // A wired gaming mouse: a boot mouse and a keyboard collection for macros.
+        let macros = usages(&[(0x01, 0x02), (0x01, 0x06), (0x0C, 0x01), (0xFF00, 0x01)]);
+        assert_eq!(
+            kinds_of_usb_device(&[boot_mouse, other], NONE, None, &macros, false),
+            [Kind::Mouse]
+        );
+        // A gaming keyboard with a mouse collection and a keypad.
+        let extras = usages(&[(0x01, 0x06), (0x01, 0x02), (0x01, 0x07)]);
+        assert_eq!(
+            kinds_of_usb_device(&[boot_keyboard, other], NONE, None, &extras, false),
+            [Kind::Keyboard]
+        );
+        // Other kinds still count next to a boot interface.
+        let pad = usages(&[(0x01, 0x05)]);
+        assert_eq!(
+            kinds_of_usb_device(&[boot_mouse, other], NONE, None, &pad, false),
+            [Kind::Mouse, Kind::Gamepad]
+        );
+        // A receiver keeps every kind: a boot keyboard, and its mouse on another
+        // interface.
+        let mouse = usages(&[(0x01, 0x06), (0x01, 0x02)]);
+        assert_eq!(
+            kinds_of_usb_device(&[boot_keyboard, other], NONE, None, &mouse, true),
+            [Kind::Mouse, Kind::Keyboard]
+        );
+    }
+
+    #[test]
+    fn telephony_makes_plain_audio_a_headset() {
+        let audio = [
+            UsbClass::new(0x01, 0x01, 0x00),
+            UsbClass::new(0x01, 0x02, 0x00),
+            UsbClass::new(0x03, 0x00, 0x00),
+        ];
+        let calls = usages(&[(0x0C, 0x01), (0x0B, 0x05)]);
+        assert_eq!(
+            kinds_of_usb_device(&audio, NONE, Some("Jabra Link 380"), &calls, false),
+            [Kind::Headset]
+        );
+        // A name that says what it is wins.
+        assert_eq!(
+            kinds_of_usb_device(&audio, NONE, Some("Desk Speaker"), &calls, false),
+            [Kind::Speaker]
+        );
+        // Without audio, Telephony says nothing.
+        let hid = [UsbClass::new(0x03, 0x00, 0x00)];
+        assert!(kinds_of_usb_device(&hid, NONE, None, &calls, false).is_empty());
+        // Without Telephony, audio stays audio.
+        let volume = usages(&[(0x0C, 0x01)]);
+        assert_eq!(
+            kinds_of_usb_device(&audio, NONE, Some("USB Audio"), &volume, false),
+            [Kind::Audio]
         );
     }
 
