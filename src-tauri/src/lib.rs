@@ -170,6 +170,7 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut state = State::new(settings, settings_path, monitor);
     state.interval_override = interval;
     state.demo = args.demo;
+    state.sources = sources.kinds().collect();
     let (app_state, refresh_rx) = AppState::new(state);
     app.manage(app_state);
 

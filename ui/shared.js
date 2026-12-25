@@ -20,14 +20,16 @@ export const EVENTS = Object.freeze({
  *             coarse: Coarse | null, components: Record<string, number>, source: string,
  *             effective: number | null, level: Level | null,
  *             minutesLeft: number | null, depth: number }} DeviceView
- * @typedef {{ source: 'usb' | 'bluetooth' | 'demo', message: string }} Problem
+ * @typedef {{ source: SourceKind, message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
  *             notifications: boolean, popup: boolean, macosSystemProfiler: boolean }} Settings
  * @typedef {{ mode: 'island' | 'window', hasNotch: boolean, notchW: number, notchH: number,
  *             menubarH: number, maxH: number }} IslandInfo
+ * @typedef {'usb' | 'bluetooth' | 'demo'} SourceKind
  * @typedef {{ devices: DeviceView[], settings: Settings, problems: Problem[],
  *             hasRead: boolean, paused: boolean, demo: boolean,
- *             platform: string, island: IslandInfo | null }} Snapshot
+ *             platform: string, island: IslandInfo | null,
+ *             sources: SourceKind[] }} Snapshot
  * @typedef {{ deviceId: string, level: Level, battery: number,
  *             title: string, message: string }} AlertCard
  */
@@ -153,6 +155,42 @@ export const KIND_LABELS = Object.freeze({
   display: 'display',
 });
 
+/** Each kind's icon group (PLAN §6): the icons in index.html are named after them.
+ * Kinds without one get the plug. */
+export const KIND_ICONS = Object.freeze({
+  mouse: 'mouse',
+  touchpad: 'mouse',
+  penTablet: 'mouse',
+  keyboard: 'keyboard',
+  keypad: 'keyboard',
+  gamepad: 'gamepad',
+  joystick: 'gamepad',
+  headset: 'headphones',
+  headphones: 'headphones',
+  earbuds: 'headphones',
+  speaker: 'speaker',
+  audio: 'speaker',
+  microphone: 'microphone',
+  webcam: 'camera',
+  camera: 'camera',
+  storage: 'storage',
+  cardReader: 'storage',
+  phone: 'phone',
+  watch: 'phone',
+  computer: 'computer',
+  display: 'computer',
+  printer: 'printer',
+  scanner: 'printer',
+});
+
+/** The id of a row's icon in index.html: a receiver's own; else its first kind's, the
+ * one its name is most likely about (a webcam's, not its microphone's); else the plug. */
+export function iconFor(/** @type {DeviceView} */ device) {
+  if (device.receiver) return 'i-receiver';
+  const group = device.kinds.length > 0 ? KIND_ICONS[device.kinds[0]] : undefined;
+  return `i-${group ?? 'plug'}`;
+}
+
 /** "webcam, microphone"; a receiver can carry either, so "mouse or keyboard"; "" when unknown. */
 export function kindsText(/** @type {DeviceView} */ device) {
   const labels = device.kinds.map((kind) => KIND_LABELS[kind] ?? kind);
@@ -200,6 +238,12 @@ export function sections(/** @type {DeviceView[]} */ devices) {
     (out[current] ?? out.bluetooth).push(device);
   }
   return out;
+}
+
+/** Whether a source reads the `transport` section: only then can it say "no devices".
+ * The demo reads both. */
+export function readsSection(/** @type {Snapshot} */ s, /** @type {Transport} */ transport) {
+  return s.sources.includes(transport) || s.sources.includes('demo');
 }
 
 /** Whether the saved settings already hold every value of `edited`. */

@@ -708,3 +708,112 @@ to the current `PLAN.md`.
   then 24 pt); no taskbar button or Alt+Tab entry on Windows; the focus going back to the
   previous app after a close on macOS; the island over full-screen apps and on other
   Spaces; X11 without a compositor (the padding shows black); a Mac with a notch.
+
+## Device list, phase 3: the island's design
+- **The shape.** One black element hangs from the top centre of the window.
+  - Collapsed, it is the notch, with 9 px corners, or a pill with round ends (its radius is
+    half its height).
+  - Open, it is the 420 px panel with 26 px bottom corners. Two pseudo-elements draw the
+    concave "ears" (14 px) that join its sides to the top edge of the screen; they grow with
+    it.
+  - The content is clipped to the shape and laid out at the open size all along, so nothing
+    reflows while it animates.
+  - The radii, the ears, the durations and the curves are variables at the top of
+    `island.css`, for the user to tune by eye.
+- **The morph** animates the shape's width and height (the plan's second option). A
+  `clip-path` would also have clipped the ears.
+  - Opening takes 400 ms on a spring: a `linear()` curve, a damped oscillator with ζ 0.8 that
+    overshoots by 1.5 %, which stays inside the window's padding. Engines without `linear()`
+    (`@supports`) get a cubic-bezier with no overshoot. The content fades in from 150 ms.
+  - Closing takes 300 ms with an ease; the content fades out in 100 ms.
+  - With reduced motion there is no morph, only a 150 ms fade at the open size.
+- **Resizing.** The page grows the window before the shape grows, and shrinks it once the
+  shape has shrunk (on `transitionend`), one change at a time. The window never changes size
+  during an animation, and the shape never reaches past its edge.
+- **A deviation: the window is built at the open width** (468 px) and the collapsed height,
+  not at the collapsed width (`IslandInfo::window_width`, with a test). Resizing then only
+  moves its bottom edge, so a frame drawn before the webview catches up can't shift the
+  shape sideways. On Windows and X11 the transparent sides catch clicks for the ~50 ms
+  before the shape opens and during the 300 ms close.
+- **On a notch Mac** the content starts below the notch (`--top-inset`, the notch's height),
+  because the notch has no pixels.
+- **The shape stays hidden until the page knows the real notch or pill size,** so a notch
+  Mac never sees the default 200 px pill around its notch.
+- **Rows:**
+  - A kind icon in a tile, amber or red when the battery is low or critical; the name in
+    bold, the kinds in grey; the tag and %, a 4 px bar, the detail line.
+  - Each section's rows sit in one rounded group, with separators that start at the text.
+  - Devices behind a receiver are indented, with a line from the receiver's icon to theirs,
+    drawn with pseudo-elements. The page marks rows `parent`, `child` and `more`.
+- **Icons** are SVG `<symbol>`s at the top of `index.html`, used through `<use>` by the row
+  template and the buttons. That is one copy of each, where the plan said "inline SVG in the
+  HTML templates".
+  - 12 row icons, one per kind group: mouse (mouse, touchpad, pen tablet), keyboard
+    (keyboard, keypad), game controller (gamepad, joystick), headphones (headset,
+    headphones, earbuds), speaker (speaker, audio), microphone, camera (webcam, camera),
+    storage (storage, card reader), phone (phone, watch), computer (computer, display),
+    printer (printer, scanner), and a receiver for every receiver, whatever it carries.
+  - The plug for the rest: remote, network adapter, security key, serial device, and
+    devices with no kind.
+  - A row takes its first kind's icon, so a webcam that is also a microphone shows the
+    camera.
+  - Drawn by hand on a 24 px grid; the gear (8 teeth) is generated. The user judges them by
+    eye.
+- **Empty states need to know what is read.** A section says "No USB devices connected" or
+  "No Bluetooth devices connected" only when a source reads it.
+  - The snapshot now carries `sources`, the kinds of the registered sources: `["bluetooth"]`
+    on a real OS until phase 6, `["demo"]` in demo mode, which reads both sections.
+  - A section that no source reads and that has no devices or problems is hidden. On a real
+    OS the USB section stays hidden until phase 6, as in phase 2.
+  - Before the first read the empty line says "Checking…". A failed read shows its problem
+    instead of the empty line.
+- **Settings** are a view behind the gear button (`aria-pressed`), like a tab; the gear again,
+  or Back, returns to the devices, and Back moves the focus to the gear. Each open starts on
+  the device list, because each open is a new page.
+  - The toggles are switches: checkboxes with `role="switch"`, drawn with CSS.
+  - The macOS-only profiler toggle stays until phase 8. *Show built-in devices* comes with
+    phase 6.
+- **Header:** Refresh, Settings and Close are round icon buttons, each with a label for
+  screen readers and a tooltip.
+  - Refresh spins once (800 ms; not with reduced motion). While it waits it is
+    `aria-disabled`, not `disabled`, so a keyboard user keeps the focus on it.
+  - The summary line shows its full text as a tooltip when it is cut off.
+- **Keyboard and focus:**
+  - The island (`role="dialog"`, named "Plug Me Maybe") takes the focus when it opens.
+  - Tab goes through the header, then the rows (each can take the focus) or Settings.
+  - Esc and ⌘W / Ctrl+W close the island, from Settings too.
+  - When the list is redrawn, the focus stays on the same device's row. The page maps rows
+    to device ids itself, so the ids stay out of the DOM.
+  - The problem banners, like the status line, are only rewritten when their text changes.
+- **Contrast on black** (§6), computed with the WCAG formula. Backgrounds: black `#000`, the
+  row surface `#1c1c1e`, controls `#2c2c2e`, the problem banner `#3a1f1d`.
+  - Every text pair passes AA. The lowest is the grey `#98989f` on a control, 4.86:1 (7.33
+    on black, 5.94 on the surface).
+  - The level text: amber `#f0c050` 12.36:1 on black and 10.01:1 on the surface; red
+    `#ff8a80` 9.20:1 and 7.45:1. v1's 9.37:1 and 6.97:1 were on its dark grey backgrounds.
+  - The bars on their `#2c2c2e` track: green 4.09:1, amber above 5:1, red 3.18:1, so all
+    meet WCAG 1.4.11's 3:1.
+  - The number inputs' border `#8e8e93` is 5.22:1 on the surface. The focus ring `#7aa7ff`
+    is 8.80:1 on black.
+  - A switch that is on (`#30d158`) is 8.42:1 on the surface. When off, its track
+    (`#636366`) is 2.84:1, but its white knob is 5.99:1 on the track.
+- **Checked without looking at it.** A harness (outside the repo) loads the page in an
+  offscreen WKWebView with a fake backend and the app's CSP, and reads back only the DOM
+  and the calls the page made, never pixels.
+  - Runs: island mode with a pill, with a notch, window mode, and reduced motion (emulated
+    in a scratch copy of the stylesheet).
+  - It confirmed:
+    - the order of window resizes and shape changes;
+    - the height stopping at the screen's limit;
+    - the empty states, the focus, and the Settings view;
+    - the close: Esc → `island-close` → the typed threshold saved → the shape shrinks → the
+      window closes 313 ms later (170 ms with reduced motion), well within the 800 ms
+      fallback.
+  - No script errors and no CSP violations. A planted inline style showed that the harness
+    catches them.
+  - The real app in demo mode then opened and closed the island twice, without the
+    fallback. Debug build: shown 207 ms after it was asked for the first time, 77 ms the
+    second.
+- **Still to VERIFY:** how it looks and moves (the shape, the ears, the curves, the icons,
+  the rows); the fallback curve on WebKitGTK before 2.44; the ears and shadow on Windows and
+  on X11; a Mac with a notch.

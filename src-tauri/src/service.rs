@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
-use crate::backends::{Problem, ReadRequest, Reading, Sources};
+use crate::backends::{Problem, ReadRequest, Reading, SourceKind, Sources};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 use crate::island::{Island, IslandInfo};
@@ -44,6 +44,9 @@ pub struct State {
     pub interval_override: Option<Duration>,
     /// Running with `--demo`.
     pub demo: bool,
+    /// What the registered sources read. The page shows a section's empty state only
+    /// when a source reads that section.
+    pub sources: Vec<SourceKind>,
     /// Open alert cards, oldest first (they stack in this order).
     pub cards: Vec<Card>,
     /// Whether the OS lets us notify. `None` until the first notification asks.
@@ -75,6 +78,8 @@ pub struct Snapshot {
     pub platform: &'static str,
     /// How the island is drawn; `None` while it doesn't exist.
     pub island: Option<IslandInfo>,
+    /// What the registered sources read: `usb`, `bluetooth`, or `demo` for both.
+    pub sources: Vec<SourceKind>,
 }
 
 impl State {
@@ -88,6 +93,7 @@ impl State {
             has_read: false,
             interval_override: None,
             demo: false,
+            sources: Vec::new(),
             cards: Vec::new(),
             notifications_allowed: None,
             island: Island::default(),
@@ -132,6 +138,7 @@ impl State {
             demo: self.demo,
             platform: std::env::consts::OS,
             island: self.island.info,
+            sources: self.sources.clone(),
         }
     }
 
@@ -478,9 +485,14 @@ mod tests {
         // No island open: nothing to draw.
         assert_eq!(snap["island"], serde_json::Value::Null);
 
+        // No source registered: the page shows no empty state.
+        assert_eq!(snap["sources"], serde_json::json!([]));
+
         st.island.info = Some(crate::island::IslandInfo::window());
+        st.sources = vec![SourceKind::Bluetooth, SourceKind::Usb];
         let snap = serde_json::to_value(st.snapshot()).unwrap();
         assert_eq!(snap["island"]["mode"], "window");
+        assert_eq!(snap["sources"], serde_json::json!(["bluetooth", "usb"]));
     }
 
     fn open_card(st: &mut State, battery: u8) {

@@ -9,93 +9,206 @@
     <script type="module" src="main.js"></script>
   </head>
   <body class="island-page">
-    <div id="island" class="island">
-      <div class="island-inner">
-        <header id="header" class="header">
-          <h1 class="visually-hidden">Plug Me Maybe</h1>
-          <p id="status" class="status" aria-live="polite">Checking devices…</p>
-          <div class="header-actions">
-            <button id="refresh" type="button" class="button">Refresh</button>
-            <button id="close" type="button" class="button">Close</button>
+    <!-- Icons on a 24 × 24 grid, drawn with strokes (island.css styles them): one per
+         kind group, a plug for every other device, and the header's buttons. -->
+    <svg class="sprite" aria-hidden="true" focusable="false">
+      <symbol id="i-mouse" viewBox="0 0 24 24">
+        <rect x="6" y="3" width="12" height="18" rx="6" />
+        <path d="M12 7v3.5" />
+      </symbol>
+      <symbol id="i-keyboard" viewBox="0 0 24 24">
+        <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+        <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" />
+      </symbol>
+      <symbol id="i-gamepad" viewBox="0 0 24 24">
+        <rect x="2.5" y="7" width="19" height="11" rx="5.5" />
+        <path d="M7.5 10.5v4M5.5 12.5h4M15.5 11.5h.01M17.5 13.5h.01" />
+      </symbol>
+      <symbol id="i-headphones" viewBox="0 0 24 24">
+        <path d="M4 15v-3a8 8 0 0 1 16 0v3" />
+        <rect x="3" y="14" width="4" height="6" rx="1.5" />
+        <rect x="17" y="14" width="4" height="6" rx="1.5" />
+      </symbol>
+      <symbol id="i-speaker" viewBox="0 0 24 24">
+        <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+        <path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />
+      </symbol>
+      <symbol id="i-microphone" viewBox="0 0 24 24">
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6" />
+      </symbol>
+      <symbol id="i-camera" viewBox="0 0 24 24">
+        <circle cx="12" cy="10" r="6.5" />
+        <circle cx="12" cy="10" r="2.5" />
+        <path d="M12 16.5V21M8.5 21h7" />
+      </symbol>
+      <symbol id="i-storage" viewBox="0 0 24 24">
+        <rect x="7" y="9" width="10" height="12" rx="2" />
+        <path d="M9 9V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V9M11 6h.01M13 6h.01" />
+      </symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24">
+        <rect x="7" y="2.5" width="10" height="19" rx="2.5" />
+        <path d="M11 18.5h2" />
+      </symbol>
+      <symbol id="i-computer" viewBox="0 0 24 24">
+        <rect x="2.5" y="4" width="19" height="12.5" rx="2" />
+        <path d="M12 16.5v4M8 20.5h8" />
+      </symbol>
+      <symbol id="i-printer" viewBox="0 0 24 24">
+        <path d="M7 9V3.5h10V9" />
+        <path d="M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2" />
+        <rect x="7" y="14" width="10" height="7" rx="1" />
+      </symbol>
+      <symbol id="i-receiver" viewBox="0 0 24 24">
+        <path d="M8.5 7.5a5 5 0 0 1 7 0M6 5a8.5 8.5 0 0 1 12 0" />
+        <rect x="8.5" y="10.5" width="7" height="7" rx="1.5" />
+        <path d="M10 17.5V21h4v-3.5" />
+      </symbol>
+      <symbol id="i-plug" viewBox="0 0 24 24">
+        <path d="M9 3v4M15 3v4M12 17v4" />
+        <path d="M6 7h12v4a6 6 0 0 1-12 0z" />
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 8" />
+        <path d="M19.5 4v4h-4" />
+      </symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24">
+        <path
+          d="M10.54 5.15L10.64 2.3A9.8 9.8 0 0 1 13.36 2.3L13.46 5.15A7 7 0 0 1 15.81 6.13L17.9 4.17A9.8 9.8 0 0 1 19.83 6.1L17.87 8.19A7 7 0 0 1 18.85 10.54L21.7 10.64A9.8 9.8 0 0 1 21.7 13.36L18.85 13.46A7 7 0 0 1 17.87 15.81L19.83 17.9A9.8 9.8 0 0 1 17.9 19.83L15.81 17.87A7 7 0 0 1 13.46 18.85L13.36 21.7A9.8 9.8 0 0 1 10.64 21.7L10.54 18.85A7 7 0 0 1 8.19 17.87L6.1 19.83A9.8 9.8 0 0 1 4.17 17.9L6.13 15.81A7 7 0 0 1 5.15 13.46L2.3 13.36A9.8 9.8 0 0 1 2.3 10.64L5.15 10.54A7 7 0 0 1 6.13 8.19L4.17 6.1A9.8 9.8 0 0 1 6.1 4.17L8.19 6.13A7 7 0 0 1 10.54 5.15Z"
+        />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+      </symbol>
+      <symbol id="i-back" viewBox="0 0 24 24">
+        <path d="M14.5 6l-6 6 6 6" />
+      </symbol>
+    </svg>
+
+    <!-- The black shape: it grows out of the notch or pill (island.css). The page's
+         content sits inside it, clipped to it. -->
+    <div id="island" class="island" role="dialog" aria-labelledby="app-title" tabindex="-1">
+      <div class="island-clip">
+        <div class="island-inner">
+          <header id="header" class="header">
+            <h1 id="app-title" class="visually-hidden">Plug Me Maybe</h1>
+            <p id="status" class="status" aria-live="polite">Checking devices…</p>
+            <div class="header-actions">
+              <button id="refresh" type="button" class="icon-button" aria-label="Refresh" title="Refresh">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-refresh" /></svg>
+              </button>
+              <button
+                id="gear"
+                type="button"
+                class="icon-button"
+                aria-label="Settings"
+                title="Settings"
+                aria-pressed="false"
+                aria-controls="settings-view"
+              >
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-gear" /></svg>
+              </button>
+              <button id="close" type="button" class="icon-button" aria-label="Close" title="Close">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-close" /></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="island-scroll">
+            <main id="content" class="content">
+              <div id="devices-view" class="view">
+                <div id="error" class="banner" role="alert" hidden></div>
+
+                <section id="usb" class="section" aria-labelledby="usb-title">
+                  <h2 id="usb-title" class="section-title">USB</h2>
+                  <div class="banner" role="alert" hidden></div>
+                  <ul class="devices" aria-labelledby="usb-title" hidden></ul>
+                  <p class="empty" hidden>No USB devices connected</p>
+                </section>
+
+                <section id="bluetooth" class="section" aria-labelledby="bluetooth-title">
+                  <h2 id="bluetooth-title" class="section-title">Bluetooth</h2>
+                  <div class="banner" role="alert" hidden></div>
+                  <ul class="devices" aria-labelledby="bluetooth-title" hidden></ul>
+                  <p class="empty" hidden>No Bluetooth devices connected</p>
+                </section>
+              </div>
+
+              <section id="settings-view" class="view" aria-labelledby="settings-title" hidden>
+                <div class="view-bar">
+                  <button id="back" type="button" class="back-button">
+                    <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-back" /></svg>
+                    <span>Devices</span>
+                  </button>
+                  <h2 id="settings-title" class="view-title">Settings</h2>
+                </div>
+                <form id="settings" class="settings-form" novalidate>
+                  <div class="group">
+                    <label class="field">
+                      <span class="field-label">Low battery warning at</span>
+                      <span class="field-input">
+                        <input name="lowThreshold" type="number" inputmode="numeric" min="2" max="95" step="1" required />
+                        <span class="unit">%</span>
+                      </span>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Critical warning at</span>
+                      <span class="field-input">
+                        <input name="criticalThreshold" type="number" inputmode="numeric" min="1" max="94" step="1" required />
+                        <span class="unit">%</span>
+                      </span>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">Check every</span>
+                      <span class="field-input">
+                        <input name="intervalSecs" type="number" inputmode="numeric" min="30" max="900" step="10" required />
+                        <span class="unit">s</span>
+                      </span>
+                    </label>
+                  </div>
+                  <div class="group">
+                    <label class="toggle">
+                      <span>System notifications</span>
+                      <input name="notifications" type="checkbox" role="switch" class="switch" />
+                    </label>
+                    <label class="toggle">
+                      <span>On-screen popup when a battery is critical</span>
+                      <input name="popup" type="checkbox" role="switch" class="switch" />
+                    </label>
+                    <label id="macos-only" class="toggle" hidden>
+                      <span>Read headphone and AirPods levels (slower; checked every 10 min)</span>
+                      <input name="macosSystemProfiler" type="checkbox" role="switch" class="switch" />
+                    </label>
+                  </div>
+                  <p id="settings-error" class="form-error" role="alert" hidden></p>
+                  <p id="settings-saved" class="saved" aria-live="polite"></p>
+                </form>
+              </section>
+            </main>
           </div>
-        </header>
-
-        <div class="island-scroll">
-          <main id="content" class="content">
-            <div id="error" class="banner" role="alert" hidden></div>
-
-            <section id="usb" class="section" aria-labelledby="usb-title" hidden>
-              <h2 id="usb-title">USB</h2>
-              <div class="banner" role="alert" hidden></div>
-              <ul class="devices" aria-labelledby="usb-title"></ul>
-            </section>
-
-            <section id="bluetooth" class="section" aria-labelledby="bluetooth-title" hidden>
-              <h2 id="bluetooth-title">Bluetooth</h2>
-              <div class="banner" role="alert" hidden></div>
-              <ul class="devices" aria-labelledby="bluetooth-title"></ul>
-            </section>
-
-            <p id="empty" class="empty" hidden>No devices found.</p>
-
-            <section class="settings" aria-labelledby="settings-title">
-              <h2 id="settings-title">Settings</h2>
-              <form id="settings" novalidate>
-                <label class="field">
-                  <span class="field-label">Low battery warning at</span>
-                  <span class="field-input">
-                    <input name="lowThreshold" type="number" inputmode="numeric" min="2" max="95" step="1" required />
-                    <span class="unit">%</span>
-                  </span>
-                </label>
-                <label class="field">
-                  <span class="field-label">Critical warning at</span>
-                  <span class="field-input">
-                    <input name="criticalThreshold" type="number" inputmode="numeric" min="1" max="94" step="1" required />
-                    <span class="unit">%</span>
-                  </span>
-                </label>
-                <label class="field">
-                  <span class="field-label">Check every</span>
-                  <span class="field-input">
-                    <input name="intervalSecs" type="number" inputmode="numeric" min="30" max="900" step="10" required />
-                    <span class="unit">s</span>
-                  </span>
-                </label>
-                <label class="toggle">
-                  <input name="notifications" type="checkbox" />
-                  <span>System notifications</span>
-                </label>
-                <label class="toggle">
-                  <input name="popup" type="checkbox" />
-                  <span>On-screen popup when a battery is critical</span>
-                </label>
-                <label id="macos-only" class="toggle" hidden>
-                  <input name="macosSystemProfiler" type="checkbox" />
-                  <span>Read headphone and AirPods levels (slower; checked every 10 min)</span>
-                </label>
-                <p id="settings-error" class="form-error" role="alert" hidden></p>
-                <p id="settings-saved" class="saved" aria-live="polite"></p>
-              </form>
-            </section>
-          </main>
         </div>
       </div>
     </div>
 
     <template id="device-row">
-      <li class="device">
-        <div class="device-top">
-          <span class="name"></span>
-          <span class="reading">
-            <span class="tag"></span>
-            <span class="pct"></span>
-          </span>
+      <li class="device" tabindex="0">
+        <span class="tile" aria-hidden="true">
+          <svg class="icon kind-icon" focusable="false"><use href="#i-plug" /></svg>
+        </span>
+        <div class="device-main">
+          <div class="device-top">
+            <span class="label"><span class="name"></span><span class="kinds"></span></span>
+            <span class="reading">
+              <span class="tag"></span>
+              <span class="pct"></span>
+            </span>
+          </div>
+          <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+            <div class="fill"></div>
+          </div>
+          <p class="detail"></p>
         </div>
-        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100">
-          <div class="fill"></div>
-        </div>
-        <p class="detail"></p>
       </li>
     </template>
   </body>

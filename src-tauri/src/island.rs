@@ -134,9 +134,17 @@ impl IslandInfo {
         }
     }
 
-    /// The window around the collapsed shape: the notch or pill plus the padding.
+    /// The window's width, collapsed or open: the open panel's, or the notch's if
+    /// that is ever wider, plus the padding.
+    pub fn window_width(&self) -> f64 {
+        OPEN_WIDTH.max(self.notch_w + 2.0 * PADDING)
+    }
+
+    /// The window around the collapsed shape: already the open width, and the notch
+    /// or pill's height plus the padding. Growing it then only moves its bottom edge,
+    /// so a frame drawn before the page catches up can't shift the shape sideways.
     pub fn collapsed_size(&self) -> (f64, f64) {
-        (self.notch_w + 2.0 * PADDING, self.notch_h + PADDING)
+        (self.window_width(), self.notch_h + PADDING)
     }
 
     /// The window height for the page's `requested` one: no shorter than the
@@ -526,7 +534,15 @@ mod tests {
         assert_eq!(info.menubar_h, 37.0);
         // From the top of the screen down to the Dock, less the margin.
         assert_eq!(info.max_h, 982.0 - 70.0 - 40.0);
-        assert_eq!(info.collapsed_size(), (185.0 + 48.0, 32.0 + 24.0));
+        assert_eq!(info.collapsed_size(), (OPEN_WIDTH, 32.0 + 24.0));
+    }
+
+    #[test]
+    fn the_collapsed_window_is_never_narrower_than_the_notch() {
+        let frame = Rect::new(0.0, 0.0, 1512.0, 982.0);
+        let visible = Rect::new(0.0, 70.0, 1512.0, 875.0);
+        let wide = IslandInfo::cocoa(frame, visible, Some((500.0, 32.0)));
+        assert_eq!(wide.collapsed_size(), (500.0 + 48.0, 56.0));
     }
 
     #[test]

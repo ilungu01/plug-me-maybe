@@ -89,7 +89,7 @@ pub fn resize_island(app: &AppHandle, height: f64) {
         place_window(
             &window,
             anchor,
-            island::OPEN_WIDTH,
+            info.window_width(),
             info.clamp_height(height),
         );
         if let Some(line) = line {
@@ -196,7 +196,8 @@ fn open_island(app: &AppHandle, epoch: u64, click: Option<PhysicalPosition<f64>>
 }
 
 /// The island's window: borderless, transparent, without the system shadow (the page
-/// draws its own), not in the taskbar, and built at the collapsed size.
+/// draws its own), not in the taskbar, and built at the collapsed size (the open width,
+/// the collapsed height).
 fn island_window<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
     info: &IslandInfo,
