@@ -898,3 +898,96 @@ to the current `PLAN.md`.
     at 100, 125, 150 and 200 %; Linux on a light and a dark panel.
   - A name with `&` in the Windows tooltip, which isn't escaped there.
   - Windows picking up a scale change at the next refresh.
+
+## The island stays as a pill
+Asked for on 2026-12-25, outside the plan's phases: once the island has been opened, it
+stays on screen until it is closed completely, and a click on a device opens Settings.
+- **The behaviour** (the user's choice of three offered):
+  - A click elsewhere, Esc, a click on the transparent padding or a tray click shrinks the
+    open island back into the pill (the notch on a notch Mac), and the pill stays.
+  - A click on the pill, Enter or Space while it has the focus, a tray click or *Open Plug
+    Me Maybe* opens it again. It opens on the screen under the mouse, as a first open does,
+    so a screen that changed while it was a pill is picked up there.
+  - Only the close button, ⌘W / Ctrl+W or the OS close it completely. The tray opens it again.
+  - Window mode (no tray, or Linux under Wayland) has no pill and is unchanged: Esc closes.
+- **The state machine** (`island.rs`) gains `Collapsed`, and the steps `Expand` and
+  `Collapse(turn)`.
+  - The double-click and close guards carry over. A tray click within 500 ms of an open or
+    expand takes the focus back. Within 300 ms of a collapse it is ignored, because on
+    Windows the click's focus loss already collapsed the island.
+  - A tray click while the first open is still loading still closes it. The island was never
+    shown, so there is no pill to leave.
+  - A turn counter tells a late "shrunk" report, or a late fallback timer, from the current
+    collapse.
+- **One path for every trigger**, as for the close:
+  - The page asks (`island_collapse`, `island_expand`).
+  - Rust decides, then answers with `island-collapse` (with its turn) or `island-expand`
+    (with the screen's `IslandInfo`).
+  - The page shrinks, then reports `island_shrunk(turn)`. Rust then makes the window the
+    pill's size. If the page hasn't reported after 800 ms, Rust does it anyway.
+  - `island_resize` is ignored while the island is collapsed.
+  - A test now checks that `shared.js` uses every event name and every command in `build.rs`.
+- **The pill's window keeps the open width** (468 px) and is as tall as the pill.
+  - Shrinking it to the pill's width would move its left edge each time. On Windows tao sets
+    the position and the size in two calls, so a frame could show the shape jump sideways.
+    Phase 3 kept the width fixed for the same reason.
+  - So only the transparent sides must let clicks through:
+    - macOS: transparent pixels already let clicks through (phase 2).
+    - Windows: a window region that is the pill's rectangle (`SetWindowRgn`, which Electron's
+      `setShape` also uses). It needs windows-sys's `Win32_Graphics_Gdi` feature.
+    - X11: an input shape (`gtk_widget_input_shape_combine_region`). `gtk` 0.19 becomes a
+      direct Linux dependency; it was already in the tree, so no new crate.
+  - Expanding clears the region first.
+- **Focus.**
+  - On macOS the pill takes clicks without the app being active first (`accept_first_mouse`),
+    so one click opens it.
+  - After Esc or a tray click on macOS, the app gives up the focus (`NSApp.deactivate`).
+    The app the user was in gets it back.
+  - Windows and X11 have no such call: the pill keeps the focus until the user clicks
+    elsewhere.
+- **The page** (`main.js`):
+  - One loop (`settle`) grows, fits and shrinks the shape, one change at a time, so the
+    window still never changes size during an animation.
+  - A collapse that comes while the island is growing turns the shape around at once, and so
+    does an expand that comes while it is shrinking. The window is still big enough in both
+    cases.
+  - A collapse saves a pending valid edit and drops an invalid one, as a close does. Once
+    shrunk, the next open starts at the device list.
+  - As the pill, the content is `inert`, and the shape becomes a button labelled "Open Plug
+    Me Maybe".
+  - Reduced motion: the shape now switches between the pill and the panel at once, and the
+    content fades in. Before, it faded in at the open size, which would have hidden the pill.
+- **Rows open Settings:**
+  - A click on a row, or Enter or Space on a focused one, shows Settings and puts the focus
+    on *Devices* (back).
+  - Rows get a pointer and a hover background.
+  - Each row is described as "Opens Settings" (`aria-describedby`), so screen readers say
+    what a row does.
+- **A deviation from PLAN §2:** an island that has been opened keeps its webview alive while
+  it is a pill. That is what keeps the pill on screen.
+  - Phase 2 measured the open island at 22.5–23 MB for the app, plus WebKit's helper
+    processes (about 86 MB RSS together) on macOS.
+  - Not measured again: the pill's page does nothing between updates.
+  - Closing the island still frees all of it.
+- **Checks:**
+  - fmt, clippy (`-D warnings`), 238 tests passed (1 ignored), and the Linux and Windows
+    check scripts.
+  - An offscreen WKWebView run of the page with a stub bridge, reading DOM state and calls
+    only: 29 checks in island mode and 4 in window mode passed, with no script errors and no
+    CSP violations. It covered the first open, rows opening Settings by click, Enter and
+    Space, collapse to the pill (button role, inert content, the turn reported, no resize),
+    an invalid edit dropped, a pill click and expand, turning around halfway, Esc and padding
+    clicks, keys on the pill, and closing from the pill.
+  - The debug app ran in demo mode for 12 s with an empty log.
+- **Still to VERIFY:**
+  - How it all looks and moves, by eye: the collapse and expand, turning around halfway, and
+    the cursor on the pill.
+  - macOS: one click on the pill when another app is active; the focus going back after Esc
+    and after a tray click; clicks on the menu bar beside the pill reaching the menu bar.
+  - Windows: the region lets clicks beside the pill through, and the pill's rounded corners
+    still look right inside the region; the double-click and close guards.
+  - X11: the input shape.
+  - Over full-screen apps on a Mac without a notch, the pill shows over the top of the app.
+    It stays there because of the island's Spaces settings from phase 2.
+  - A screen unplugged while the island is a pill: the pill stays where macOS or Windows puts
+    it until the next open re-places it.

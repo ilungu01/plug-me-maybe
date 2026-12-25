@@ -1,7 +1,9 @@
 // The island: the summary, the devices in their USB and Bluetooth sections, and
-// Settings behind the gear button. It grows out of the notch or pill when it opens and
-// shrinks back into it when it closes (island.css). In window mode (no tray, or Linux
-// under Wayland) the same page fills a normal window, with no shape and no motion.
+// Settings behind the gear button (a click on a device opens it too). It grows out of
+// the notch or pill when it opens, shrinks back into the pill when the user looks away
+// or presses Esc, and the pill stays on screen until the island is closed (island.css).
+// In window mode (no tray, or Linux under Wayland) the same page fills a normal window,
+// with no shape, no pill and no motion.
 import {
   LIMITS,
   api,
@@ -14,6 +16,8 @@ import {
   levelLabel,
   onDevicesUpdated,
   onIslandClose,
+  onIslandCollapse,
+  onIslandExpand,
   readsSection,
   sameSettings,
   sections,
@@ -72,6 +76,11 @@ let maxHeight = 0;
 let topInset = 0;
 /** Set once the island began closing; nothing opens, grows or closes it again. */
 let closing = false;
+/** What Rust last asked for: the open panel (true), or the pill (false). */
+let wantOpen = true;
+/** The turn of the last collapse Rust asked for, and of the last one reported done. */
+let collapseTurn = 0;
+let reportedTurn = 0;
 /** The settings as last saved, to tell whether the form holds an unsaved edit.
  * @type {import('./shared.js').Settings | null} */
 let saved = null;
@@ -216,6 +225,24 @@ function showSettings(/** @type {boolean} */ show) {
 }
 
 els.gear.addEventListener('click', () => showSettings(els.settingsView.hidden));
+
+// A click on a device, or Enter or Space on a focused one, opens Settings.
+function openSettingsFromRow() {
+  showSettings(true);
+  // The row went with the device list: keep the focus nearby.
+  els.back.focus({ preventScroll: true });
+}
+for (const section of SECTIONS) {
+  section.list.addEventListener('click', (e) => {
+    if (/** @type {Element} */ (e.target).closest('.device')) openSettingsFromRow();
+  });
+  section.list.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && /** @type {Element} */ (e.target).matches('.device')) {
+      e.preventDefault(); // Space would scroll
+      openSettingsFromRow();
+    }
+  });
+}
 els.back.addEventListener('click', () => {
   showSettings(false);
   // Back disappears with Settings: keep the focus nearby.
@@ -387,55 +414,87 @@ function shapeSettled() {
   return reducedMotion.matches ? Promise.resolve() : transitionEnd(els.island, ['height'], 600);
 }
 
-/** Grows the window, then opens the shape out of the notch or pill. */
-async function open() {
-  // A close that came before the open (a quick Esc) wins.
-  if (closing) return;
-  if (mode !== 'island') {
-    els.island.classList.add('open');
+/** Whether the shape is the open panel, not the notch or pill. */
+const isOpen = () => els.island.classList.contains('open');
+
+let settling = false;
+let settleAgain = false;
+
+/** Brings the shape and the window in line with what Rust last asked for (the panel or
+ * the pill) and with the content, one change at a time. It grows the window before the
+ * shape grows, and shrinks it after the shape has shrunk, so the window never changes
+ * size during an animation and the shape never reaches past its edge. */
+async function settle() {
+  if (mode !== 'island') return;
+  if (settling) {
+    settleAgain = true;
     return;
   }
-  const target = contentHeight();
-  await resizeWindow(target + padding());
-  if (closing) return;
-  setShapeHeight(target);
-  // The transition starts from the collapsed shape, even if it was never drawn.
-  void els.island.offsetWidth;
-  els.island.classList.add('open');
-  await shapeSettled();
-}
-
-let fitting = false;
-let fitAgain = false;
-
-/** Follows the content while the island is open. It grows the window before the shape
- * grows, and shrinks it after the shape has shrunk, so the window never changes size
- * during an animation and the shape never reaches past its edge. */
-async function fit() {
-  if (mode !== 'island' || closing || shapeHeight === 0) return;
-  if (fitting) {
-    fitAgain = true;
-    return;
-  }
-  fitting = true;
+  settling = true;
   try {
     do {
-      fitAgain = false;
-      const target = contentHeight();
-      if (target > shapeHeight) {
-        await resizeWindow(target + padding());
-        if (closing) return;
-        setShapeHeight(target);
-        await shapeSettled();
-      } else if (target < shapeHeight) {
-        setShapeHeight(target);
-        await shapeSettled();
-        if (closing) return;
-        await resizeWindow(target + padding());
-      }
-    } while (fitAgain && !closing);
+      settleAgain = false;
+      if (closing) return;
+      if (wantOpen) await growOrFit();
+      else await shrinkIntoPill();
+    } while (settleAgain && !closing);
   } finally {
-    fitting = false;
+    settling = false;
+  }
+}
+
+/** Opens the shape out of the notch or pill, or follows the content once it is open.
+ * Stops when Rust changes its mind; `settle` goes on from there. */
+async function growOrFit() {
+  const target = contentHeight();
+  if (!isOpen()) {
+    await resizeWindow(target + padding());
+    if (!wantOpen || closing) return;
+    setShapeHeight(target);
+    // The transition starts from the collapsed shape, even if it was never drawn.
+    void els.island.offsetWidth;
+    els.island.classList.add('open');
+    await shapeSettled();
+  } else if (target > shapeHeight) {
+    await resizeWindow(target + padding());
+    if (!wantOpen || closing) return;
+    setShapeHeight(target);
+    await shapeSettled();
+  } else if (target < shapeHeight) {
+    setShapeHeight(target);
+    await shapeSettled();
+    if (!wantOpen || closing) return;
+    await resizeWindow(target + padding());
+  }
+}
+
+/** Resolves once the shape has shrunk into the pill. */
+let shrunk = Promise.resolve();
+
+/** Starts shrinking the shape into the pill, at once, even halfway through growing or
+ * fitting: the window is already big enough, and the transition turns around. */
+function startShrink() {
+  if (!isOpen()) return;
+  shrunk = shapeSettled();
+  els.island.classList.remove('open');
+}
+
+/** Shrinks the shape into the pill, then tells Rust, which makes the window the pill's
+ * size and lets clicks beside the pill through. */
+async function shrinkIntoPill() {
+  startShrink();
+  await shrunk;
+  if (wantOpen || closing) return;
+  if (reportedTurn === collapseTurn) return;
+  reportedTurn = collapseTurn;
+  // Rust sizes the window from here: the next open asks for its height again.
+  windowHeight = 0;
+  // The next open starts at the device list, as a fresh one did.
+  showSettings(false);
+  try {
+    await api.islandShrunk(collapseTurn);
+  } catch (e) {
+    console.error('island_shrunk failed', e);
   }
 }
 
@@ -458,12 +517,84 @@ function setMode(info) {
   style.setProperty('--top-inset', `${topInset}px`);
 }
 
-// ---- closing ----
+// ---- the pill and closing ----
 
-/** The page's own close triggers. The close goes through Rust (CloseRequested), which
- * answers with island-close, so every trigger takes the same path. */
+/** Island mode, shrunk into the pill or shrinking: a click or Enter opens it again. */
+const isPill = () => mode === 'island' && !wantOpen && !closing;
+
+/** The pill: the content is out of reach (no focus, no clicks, hidden from screen
+ * readers), and the shape itself is a button that opens the island again. */
+function setPill(/** @type {boolean} */ on) {
+  els.island.classList.toggle('pill', on);
+  els.inner.inert = on;
+  if (on) {
+    els.island.setAttribute('role', 'button');
+    els.island.setAttribute('aria-label', 'Open Plug Me Maybe');
+    els.island.removeAttribute('aria-labelledby');
+  } else {
+    els.island.setAttribute('role', 'dialog');
+    els.island.setAttribute('aria-labelledby', 'app-title');
+    els.island.removeAttribute('aria-label');
+  }
+}
+
+// Every trigger goes through Rust, which answers with island-collapse, island-expand
+// or island-close, so the tray, the page and the OS share one path.
+
+/** Esc, or a click on the transparent padding: into the pill. */
+function requestCollapse() {
+  if (!closing) api.islandCollapse().catch((e) => console.error('collapse failed', e));
+}
+
+/** A click on the pill, or Enter or Space while it has the focus: open it again. */
+function requestExpand() {
+  if (!closing) api.islandExpand().catch((e) => console.error('expand failed', e));
+}
+
+/** The close button or Cmd+W / Ctrl+W: gone until the tray opens it again. The close
+ * goes through Rust (CloseRequested), which answers with island-close. */
 function requestClose() {
   if (!closing) api.closeWindow().catch((e) => console.error('close failed', e));
+}
+
+/** Rust's island-collapse: save a pending edit and shrink into the pill, which stays. */
+function onCollapse(/** @type {number} */ turn) {
+  if (closing) return;
+  // The page couldn't start (window mode as a fallback): it has no pill, so it closes.
+  if (mode !== 'island') {
+    requestClose();
+    return;
+  }
+  wantOpen = false;
+  collapseTurn = turn;
+  setPill(true);
+  els.island.focus({ preventScroll: true });
+  startShrink();
+  void savePending().then(() => {
+    // An invalid edit is dropped, as a close drops it: the next open shows what's saved.
+    if (!wantOpen && saved) {
+      fillForm(saved);
+      showSettingsError();
+    }
+  });
+  void settle();
+}
+
+/** Rust's island-expand: grow out of the pill again, on the screen it is on now. */
+function onExpand(/** @type {import('./shared.js').IslandInfo | null} */ info) {
+  if (closing || mode !== 'island') return;
+  if (info?.mode === 'island') setMode(info);
+  wantOpen = true;
+  setPill(false);
+  els.island.focus({ preventScroll: true });
+  if (!isOpen() && reportedTurn !== collapseTurn) {
+    // Still shrinking, so the window is still the panel's size: turn around at once.
+    els.island.classList.add('open');
+  } else {
+    // Ask for the height even if it looks unchanged: Rust sized the window for the pill.
+    windowHeight = 0;
+  }
+  void settle();
 }
 
 /** Rust's island-close: save a pending edit, shrink back into the notch or pill, then
@@ -472,9 +603,11 @@ async function onClose() {
   if (closing) return;
   closing = true;
   await savePending();
-  if (mode === 'island' && els.island.classList.contains('open')) {
-    // Height when it morphs; opacity when it only fades (reduced motion).
-    const ended = transitionEnd(els.island, ['height', 'opacity'], 450);
+  if (mode === 'island' && isOpen()) {
+    // With reduced motion the shape changes at once.
+    const ended = reducedMotion.matches
+      ? Promise.resolve()
+      : transitionEnd(els.island, ['height'], 450);
     els.island.classList.remove('open');
     await ended;
   }
@@ -482,21 +615,36 @@ async function onClose() {
 }
 
 els.close.addEventListener('click', requestClose);
+els.island.addEventListener('click', () => {
+  if (isPill()) requestExpand();
+});
 
-// Esc, or Cmd+W / Ctrl+W, close the island, in Settings too. As a tray app it has no
-// menu bar to provide Cmd+W on macOS.
+// Esc shrinks the island into its pill, in Settings too; a window, which has no pill,
+// closes. Cmd+W / Ctrl+W close it: as a tray app it has no menu bar to provide Cmd+W on
+// macOS. Enter or Space open the pill when it has the focus.
 document.addEventListener('keydown', (e) => {
   const closeShortcut = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'w';
-  if (e.key === 'Escape' || closeShortcut) {
+  if (closeShortcut) {
     e.preventDefault();
     requestClose();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    if (mode !== 'island') requestClose();
+    else if (!isPill()) requestCollapse();
+  } else if ((e.key === 'Enter' || e.key === ' ') && isPill()) {
+    e.preventDefault();
+    requestExpand();
   }
 });
 
-// A click on the transparent padding around the island closes it.
+// A click on the transparent padding around the open island shrinks it into the pill.
 document.addEventListener('mousedown', (e) => {
-  if (mode === 'island' && (e.target === document.body || e.target === document.documentElement)) {
-    requestClose();
+  if (
+    mode === 'island' &&
+    wantOpen &&
+    (e.target === document.body || e.target === document.documentElement)
+  ) {
+    requestCollapse();
   }
 });
 
@@ -506,6 +654,8 @@ async function init() {
   // Listen first so no update is missed between the calls.
   await onDevicesUpdated(render);
   await onIslandClose(onClose);
+  await onIslandCollapse(onCollapse);
+  await onIslandExpand(onExpand);
   const snapshot = await api.getState();
   setMode(snapshot.island);
   saved = snapshot.settings;
@@ -515,9 +665,10 @@ async function init() {
   // Into the island, so Tab starts at its header and screen readers land in it.
   els.island.focus({ preventScroll: true });
 
-  await open();
+  if (mode === 'island') await settle();
+  else els.island.classList.add('open');
   // Follow the content as it changes: rows come and go, banners appear, Settings.
-  const observer = new ResizeObserver(() => void fit());
+  const observer = new ResizeObserver(() => void settle());
   observer.observe(els.header);
   observer.observe(els.content);
 }

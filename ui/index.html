@@ -86,8 +86,9 @@
       </symbol>
     </svg>
 
-    <!-- The black shape: it grows out of the notch or pill (island.css). The page's
-         content sits inside it, clipped to it. -->
+    <!-- The black shape: it grows out of the notch or pill, and shrinks back into the
+         pill, which stays on screen (island.css). The page's content sits inside it,
+         clipped to it. -->
     <div id="island" class="island" role="dialog" aria-labelledby="app-title" tabindex="-1">
       <div class="island-clip">
         <div class="island-inner">
@@ -118,6 +119,8 @@
           <div class="island-scroll">
             <main id="content" class="content">
               <div id="devices-view" class="view">
+                <!-- Every row's description: a click on a device opens Settings. -->
+                <span id="row-hint" hidden>Opens Settings</span>
                 <div id="error" class="banner" role="alert" hidden></div>
 
                 <section id="usb" class="section" aria-labelledby="usb-title">
@@ -192,7 +195,7 @@
     </div>
 
     <template id="device-row">
-      <li class="device" tabindex="0">
+      <li class="device" tabindex="0" aria-describedby="row-hint">
         <span class="tile" aria-hidden="true">
           <svg class="icon kind-icon" focusable="false"><use href="#i-plug" /></svg>
         </span>

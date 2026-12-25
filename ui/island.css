@@ -5,7 +5,9 @@
    only as tall as it needs to be. The black shape (.island) hangs from the top centre
    of the window. Collapsed, it is the notch or a pill; open, the panel. The page grows
    the window before the shape grows, and shrinks it after the shape has shrunk
-   (main.js), so the shape never animates past the window's edge. */
+   (main.js), so the shape never animates past the window's edge. Once opened, the
+   island shrinks back into the pill (.pill) and stays: the window is then as tall as
+   the pill, and only the pill takes clicks. */
 
 :root {
   /* Keep in step with src-tauri/src/island.rs (PANEL_WIDTH, PADDING). */
@@ -80,7 +82,7 @@ html,
   height: 100%;
 }
 
-/* Transparent around the island: a click there closes it. */
+/* Transparent around the island: a click there shrinks it into the pill. */
 .island-page {
   background: transparent;
   overflow: hidden;
@@ -156,9 +158,15 @@ html,
   visibility: hidden;
 }
 
-/* Focused when it opens, for screen readers; it isn't a control. */
+/* Focused when it opens, for screen readers. As the pill it is a button, but one that
+   only takes the focus when the island shrinks into it. */
 .island:focus {
   outline: none;
+}
+
+/* The pill the island rests as: a click opens it again. */
+.island.pill {
+  cursor: pointer;
 }
 
 /* The ears: a square each side of the top, black except for a quarter circle cut
@@ -366,12 +374,19 @@ html,
   overflow: hidden;
 }
 
-/* Icon | name (kinds) and the reading, then the bar and the detail line. */
+/* Icon | name (kinds) and the reading, then the bar and the detail line. A click
+   opens Settings. */
 .device {
   position: relative;
   display: flex;
   gap: 10px;
   padding-left: 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.device:hover {
+  background: var(--control);
 }
 
 .device:focus-visible {
@@ -648,34 +663,23 @@ html,
   font-size: 12px;
 }
 
-/* ---- reduced motion: no morph, a 150 ms fade at the open size ---- */
+/* ---- reduced motion: no morph. The shape switches between the pill and the panel
+   at once, and the panel's content fades in over 150 ms. ---- */
 
 @media (prefers-reduced-motion: reduce) {
   .island,
-  .island.open {
-    width: var(--panel-w);
-    height: var(--open-h);
-    border-radius: 0 0 var(--radius) var(--radius);
-    box-shadow: 0 12px 24px -12px rgb(0 0 0 / 0.7);
-    opacity: 0;
-    transition: opacity 150ms linear;
-  }
-
-  .island.open {
-    opacity: 1;
-  }
-
+  .island.open,
   .island::before,
   .island::after {
-    width: var(--ear);
-    height: var(--ear);
     transition: none;
   }
 
-  .island-inner,
-  .island.open .island-inner {
-    opacity: 1;
+  .island-inner {
     transition: none;
+  }
+
+  .island.open .island-inner {
+    transition: opacity 150ms linear;
   }
 
   .view,

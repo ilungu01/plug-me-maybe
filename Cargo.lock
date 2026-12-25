@@ -2469,6 +2469,7 @@ dependencies = [
  "block2",
  "core-foundation",
  "futures-util",
+ "gtk",
  "io-kit-sys",
  "objc2",
  "objc2-app-kit",

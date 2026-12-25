@@ -28,11 +28,14 @@ tokio = { version = "1", features = ["sync", "time", "macros"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# The island's pill takes clicks only on itself (windows_ui.rs): its window's input
+# shape. gtk 0.19 is already in the Linux dependency tree (tao, wry).
+gtk = "0.19"
 
 # Windows backend: the Configuration Manager (CfgMgr32) for Bluetooth levels, the
 # device-query API (DevGetObjects) for connection state and finding the HyperX dongle,
-# plus HID and overlapped file I/O for the dongle. windows-sys 0.61 is already in the
-# Windows dependency tree (tray-icon, muda).
+# plus HID and overlapped file I/O for the dongle, and the island pill's window region
+# (GDI). windows-sys 0.61 is already in the Windows dependency tree (tray-icon, muda).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
@@ -40,6 +43,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Devices_Properties",
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
@@ -67,6 +71,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
+  "NSApplication",
   "NSResponder",
   "NSWindow",
   "NSScreen",

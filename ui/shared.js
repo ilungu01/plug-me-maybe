@@ -7,6 +7,8 @@ const tauri = window.__TAURI__;
 export const EVENTS = Object.freeze({
   devicesUpdated: 'devices-updated',
   islandClose: 'island-close',
+  islandCollapse: 'island-collapse',
+  islandExpand: 'island-expand',
   alertUpdated: 'alert-updated',
 });
 
@@ -43,6 +45,14 @@ export const api = Object.freeze({
   /** Asks for an island window `height` logical px tall, padding included. Rust clamps
    * it to the screen and keeps the top centre in place; window mode ignores it. */
   islandResize: (/** @type {number} */ height) => tauri.core.invoke('island_resize', { height }),
+  /** Asks to shrink into the pill (Esc, a click on the padding): Rust answers with
+   * island-collapse. */
+  islandCollapse: () => tauri.core.invoke('island_collapse'),
+  /** Asks to open the pill again (a click on it): Rust answers with island-expand. */
+  islandExpand: () => tauri.core.invoke('island_expand'),
+  /** Tells Rust the shape has shrunk into the pill of collapse `turn`, so it can make
+   * the window the pill's size. */
+  islandShrunk: (/** @type {number} */ turn) => tauri.core.invoke('island_shrunk', { turn }),
   /** Closes the calling window (the app keeps running in the tray). For the island this
    * starts its close: Rust answers with island-close. */
   closeWindow: () => tauri.window.getCurrentWindow().close(),
@@ -64,6 +74,17 @@ export function onDevicesUpdated(/** @type {(s: Snapshot) => void} */ callback) 
 /** Calls `callback()` when the island should close: save, animate, then `api.closeWindow()`. */
 export function onIslandClose(/** @type {() => void} */ callback) {
   return tauri.event.listen(EVENTS.islandClose, () => callback());
+}
+
+/** Calls `callback(turn)` when the island should shrink into its pill: save, animate,
+ * then `api.islandShrunk(turn)`. */
+export function onIslandCollapse(/** @type {(turn: number) => void} */ callback) {
+  return tauri.event.listen(EVENTS.islandCollapse, (event) => callback(event.payload));
+}
+
+/** Calls `callback(info)` when the pill should grow again, with the screen it's on now. */
+export function onIslandExpand(/** @type {(info: IslandInfo) => void} */ callback) {
+  return tauri.event.listen(EVENTS.islandExpand, (event) => callback(event.payload));
 }
 
 /** Calls `callback(card)` when this card's level or estimate changes. */

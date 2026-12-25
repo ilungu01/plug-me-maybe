@@ -8,6 +8,9 @@ const COMMANDS: &[&str] = &[
     "set_settings",
     "refresh_now",
     "island_resize",
+    "island_expand",
+    "island_collapse",
+    "island_shrunk",
     // alert cards
     "get_alert",
     "snooze",

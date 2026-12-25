@@ -1,7 +1,9 @@
 //! The island: the black panel that grows out of the top centre of the screen
-//! (PLAN §5.1). This file is the pure part, tested on every OS: the open/close state
-//! machine, what the page is told, and the geometry. The window glue is in
-//! `windows_ui.rs`, the macOS calls in `island_macos.rs`.
+//! (PLAN §5.1). Once opened, it stays on screen as the pill it grows out of until the
+//! user closes it (docs/DECISIONS.md, "The island stays as a pill"). This file is the
+//! pure part, tested on every OS: the state machine, what the page is told, and the
+//! geometry. The window glue is in `windows_ui.rs`, the macOS calls in
+//! `island_macos.rs`.
 //!
 //! Sizes are logical px (points on macOS) unless a name says physical.
 
@@ -30,14 +32,15 @@ pub const BOTTOM_MARGIN: f64 = 40.0;
 pub const WINDOW_SIZE: (f64, f64) = (420.0, 560.0);
 pub const WINDOW_MIN_SIZE: (f64, f64) = (340.0, 400.0);
 
-/// A tray click this soon after an open began is the second click of a double-click
-/// (Windows' default double-click time): tray-icon reports a click on each mouse-up.
-/// A focus loss this soon comes from that second click too.
+/// A tray click this soon after an open or expand began is the second click of a
+/// double-click (Windows' default double-click time): tray-icon reports a click on
+/// each mouse-up. A focus loss this soon comes from that second click too.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-/// A tray click this soon after a close began caused that close: Windows delivers
+/// A tray click this soon after a collapse or close began caused it: Windows delivers
 /// the island's focus loss before the click.
 pub const CLOSE_GUARD: Duration = Duration::from_millis(300);
-/// How long the page has to save and close before the window is destroyed anyway.
+/// How long the page has to save and close before the window is destroyed anyway,
+/// and to shrink into the pill before the window is made the pill's size anyway.
 pub const CLOSE_FALLBACK: Duration = Duration::from_millis(800);
 
 /// How the page opens.
@@ -154,6 +157,19 @@ impl IslandInfo {
         // `max` ignores NaN, so this never gives NaN.
         requested.max(min).min(self.max_h.max(min))
     }
+
+    /// The window once the island has shrunk back into its pill: still the open width,
+    /// so growing again only moves its bottom edge, and only as tall as the pill.
+    pub fn pill_window_size(&self) -> (f64, f64) {
+        (self.window_width(), self.notch_h)
+    }
+
+    /// The pill inside that window, as `(x, y, w, h)`: the only part that takes clicks.
+    /// The transparent sides let them through to whatever is below.
+    pub fn pill_rect(&self) -> (f64, f64, f64, f64) {
+        let x = (self.window_width() - self.notch_w) / 2.0;
+        (x, 0.0, self.notch_w, self.notch_h)
+    }
 }
 
 /// A rectangle in Cocoa points: the origin is the bottom-left corner, y grows upwards.
@@ -204,6 +220,26 @@ pub enum Anchor {
 pub struct Placement {
     pub info: IslandInfo,
     pub anchor: Anchor,
+}
+
+impl Anchor {
+    /// The same screen (or work area) and scale. `PhysicalRect` has no `PartialEq`.
+    pub fn same_as(&self, other: &Anchor) -> bool {
+        match (self, other) {
+            (Anchor::Cocoa { screen: a }, Anchor::Cocoa { screen: b }) => a == b,
+            (
+                Anchor::Physical {
+                    work_area: a,
+                    scale: scale_a,
+                },
+                Anchor::Physical {
+                    work_area: b,
+                    scale: scale_b,
+                },
+            ) => a.position == b.position && a.size == b.size && scale_a == scale_b,
+            _ => false,
+        }
+    }
 }
 
 /// The index of the first screen whose frame contains the point, else the first
@@ -267,8 +303,11 @@ pub enum Phase {
     Closed,
     /// The window is being built, or its page is loading. It is still hidden.
     Opening,
-    /// Shown.
+    /// Shown, open.
     Open,
+    /// Shown as the pill it grows out of, or shrinking back into it. It stays until
+    /// the user closes it. Island mode only: a window-mode window closes instead.
+    Collapsed,
     /// The page was asked to close. The window goes when the page closes it, or
     /// after [`CLOSE_FALLBACK`].
     Closing,
@@ -282,21 +321,36 @@ pub enum Step {
     Open(u64),
     /// Bring the open island to the front.
     Focus,
+    /// Open the pill again: place it where the user is, bring it to the front and
+    /// tell the page to grow (`island-expand`).
+    Expand,
+    /// Tell the page to shrink back into the pill (`island-collapse`, with this turn),
+    /// and make the window the pill's size once it has, or after [`CLOSE_FALLBACK`].
+    Collapse(u64),
     /// Tell the page to close (`island-close`), and destroy the window if it is still
     /// there after [`CLOSE_FALLBACK`] and this close (its epoch) is still going.
     Close(u64),
 }
 
-/// The island's state machine (PLAN §5.1 "States"), plus what the open island needs.
-/// Pure: the caller passes the time, and acts on the [`Step`] it gets back.
+/// The island's state machine (PLAN §5.1 "States", and the pill), plus what the open
+/// island needs. Pure: the caller passes the time, and acts on the [`Step`] it gets
+/// back.
 #[derive(Debug, Clone, Default)]
 pub struct Island {
     phase: Phase,
     /// Counts opens, so a late callback or timer can tell it belongs to an earlier
     /// island.
     epoch: u64,
+    /// Counts expands and collapses, so a late "shrunk" report or fallback timer can
+    /// tell it belongs to an earlier collapse.
+    turn: u64,
+    /// The window was made the pill's size for this collapse.
+    shrunk: bool,
     opened_at: Option<Instant>,
-    close_began_at: Option<Instant>,
+    /// When the island last began opening or expanding.
+    expanded_at: Option<Instant>,
+    /// When the island last began collapsing or closing.
+    dismissed_at: Option<Instant>,
     /// Open again once the closing island is gone.
     reopen: bool,
     /// What the page is told while the island exists.
@@ -316,18 +370,15 @@ impl Island {
     /// A left-click on the tray icon (macOS, Windows).
     pub fn toggle(&mut self, now: Instant) -> Step {
         match self.phase {
-            Phase::Opening if self.since_open(now) < DOUBLE_CLICK => Step::Nothing,
+            Phase::Opening if self.since_expand(now) < DOUBLE_CLICK => Step::Nothing,
             // The second click of a double-click: it may have taken the focus away.
-            Phase::Open if self.since_open(now) < DOUBLE_CLICK => Step::Focus,
-            Phase::Opening | Phase::Open => self.begin_close(now),
+            Phase::Open if self.since_expand(now) < DOUBLE_CLICK => Step::Focus,
+            // Never shown yet (a slow cold start): the click takes the open back.
+            Phase::Opening => self.begin_close(now),
+            Phase::Open => self.dismiss(now),
+            Phase::Collapsed | Phase::Closed if self.just_dismissed(now) => Step::Nothing,
+            Phase::Collapsed => self.expand(now),
             Phase::Closing => Step::Nothing,
-            Phase::Closed
-                if self
-                    .close_began_at
-                    .is_some_and(|began| now.saturating_duration_since(began) < CLOSE_GUARD) =>
-            {
-                Step::Nothing
-            }
             Phase::Closed => self.begin_open(now),
         }
     }
@@ -338,6 +389,7 @@ impl Island {
             // It shows and takes the focus once its page has loaded.
             Phase::Opening => Step::Nothing,
             Phase::Open => Step::Focus,
+            Phase::Collapsed => self.expand(now),
             Phase::Closing => {
                 self.reopen = true;
                 Step::Nothing
@@ -346,24 +398,58 @@ impl Island {
         }
     }
 
-    /// The island lost the focus, or macOS saw a click outside it. Ignored right after
-    /// an open: that is the second click of a double-click on the tray icon.
+    /// The island lost the focus, or macOS saw a click outside it: it shrinks into
+    /// the pill. Ignored right after an open or expand: that is the second click of a
+    /// double-click on the tray icon.
     pub fn focus_lost(&mut self, now: Instant) -> Step {
         match self.phase {
-            Phase::Opening | Phase::Open if self.since_open(now) >= DOUBLE_CLICK => {
-                self.begin_close(now)
-            }
+            Phase::Open if self.since_expand(now) >= DOUBLE_CLICK => self.dismiss(now),
             _ => Step::Nothing,
         }
     }
 
-    /// The window was asked to close: by the page (Esc, the close button, …) or by the
-    /// OS. Returns whether to let it close now, and what to do. An island that isn't
-    /// closing yet starts its close instead, so the page can save and animate.
+    /// The page asked to shrink into the pill: Esc, or a click on its transparent
+    /// padding.
+    pub fn collapse_requested(&mut self, now: Instant) -> Step {
+        match self.phase {
+            Phase::Open => self.dismiss(now),
+            _ => Step::Nothing,
+        }
+    }
+
+    /// The page asked to open the pill again: a click on it, or Enter or Space.
+    pub fn expand_requested(&mut self, now: Instant) -> Step {
+        match self.phase {
+            Phase::Collapsed => self.expand(now),
+            _ => Step::Nothing,
+        }
+    }
+
+    /// The window was asked to close: by the page (the close button, ⌘W / Ctrl+W) or
+    /// by the OS. Returns whether to let it close now, and what to do. An island that
+    /// isn't closing yet starts its close instead, so the page can save and animate.
     pub fn close_requested(&mut self, now: Instant) -> (bool, Step) {
         match self.phase {
-            Phase::Opening | Phase::Open => (false, self.begin_close(now)),
+            Phase::Opening | Phase::Open | Phase::Collapsed => (false, self.begin_close(now)),
             Phase::Closing | Phase::Closed => (true, Step::Nothing),
+        }
+    }
+
+    /// The page may size the window only while the island opens or is open: never while
+    /// it shrinks into the pill, which sizes the window itself.
+    pub fn resizable(&self) -> bool {
+        matches!(self.phase, Phase::Opening | Phase::Open)
+    }
+
+    /// The page has shrunk into the pill of collapse `turn`, or that collapse's fallback
+    /// timer fired. Returns whether to make the window the pill's size now: once per
+    /// collapse, and not when the island opened or closed again meanwhile.
+    pub fn shrink_due(&mut self, turn: u64) -> bool {
+        if self.phase == Phase::Collapsed && self.turn == turn && !self.shrunk {
+            self.shrunk = true;
+            true
+        } else {
+            false
         }
     }
 
@@ -441,16 +527,23 @@ impl Island {
         ))
     }
 
-    fn since_open(&self, now: Instant) -> Duration {
-        self.opened_at.map_or(Duration::MAX, |opened| {
-            now.saturating_duration_since(opened)
+    fn since_expand(&self, now: Instant) -> Duration {
+        self.expanded_at.map_or(Duration::MAX, |expanded| {
+            now.saturating_duration_since(expanded)
         })
+    }
+
+    /// A collapse or close began less than [`CLOSE_GUARD`] ago.
+    fn just_dismissed(&self, now: Instant) -> bool {
+        self.dismissed_at
+            .is_some_and(|began| now.saturating_duration_since(began) < CLOSE_GUARD)
     }
 
     fn begin_open(&mut self, now: Instant) -> Step {
         self.phase = Phase::Opening;
         self.epoch += 1;
         self.opened_at = Some(now);
+        self.expanded_at = Some(now);
         self.reopen = false;
         self.built_at = None;
         self.loaded_at = None;
@@ -458,10 +551,32 @@ impl Island {
         Step::Open(self.epoch)
     }
 
-    /// Only called from Opening or Open, so a close starts once.
+    /// Only called from Collapsed.
+    fn expand(&mut self, now: Instant) -> Step {
+        self.phase = Phase::Open;
+        self.turn += 1;
+        self.expanded_at = Some(now);
+        Step::Expand
+    }
+
+    /// Puts the open island away: into the pill in island mode; a window-mode window,
+    /// which has no pill, closes. Only called from Open.
+    fn dismiss(&mut self, now: Instant) -> Step {
+        if self.info.is_some_and(|info| info.mode == Mode::Island) {
+            self.phase = Phase::Collapsed;
+            self.turn += 1;
+            self.shrunk = false;
+            self.dismissed_at = Some(now);
+            Step::Collapse(self.turn)
+        } else {
+            self.begin_close(now)
+        }
+    }
+
+    /// Only called from Opening, Open or Collapsed, so a close starts once.
     fn begin_close(&mut self, now: Instant) -> Step {
         self.phase = Phase::Closing;
-        self.close_began_at = Some(now);
+        self.dismissed_at = Some(now);
         Step::Close(self.epoch)
     }
 }
@@ -481,13 +596,23 @@ mod tests {
         }
     }
 
-    /// An island opened at `t0` whose page loaded, so it's shown.
+    /// An island-mode island opened at `t0` whose page loaded, so it's shown.
     fn shown_island(t0: Instant) -> Island {
         let mut island = Island::default();
         assert_eq!(island.toggle(t0), Step::Open(1));
+        // `open_island` stores what the page is told before it builds the window.
+        island.info = Some(IslandInfo::physical(area(0, 0, 1920, 1040), 1.0));
         island.built(1, t0 + ms(50));
         assert!(island.loaded(1, t0 + ms(200)));
         assert_eq!(island.phase(), Phase::Open);
+        island
+    }
+
+    /// The same island, shrunk into its pill at `t0` + 5 s by a click elsewhere.
+    fn collapsed_island(t0: Instant) -> Island {
+        let mut island = shown_island(t0);
+        assert_eq!(island.focus_lost(t0 + ms(5000)), Step::Collapse(1));
+        assert_eq!(island.phase(), Phase::Collapsed);
         island
     }
 
@@ -543,6 +668,18 @@ mod tests {
         let visible = Rect::new(0.0, 70.0, 1512.0, 875.0);
         let wide = IslandInfo::cocoa(frame, visible, Some((500.0, 32.0)));
         assert_eq!(wide.collapsed_size(), (500.0 + 48.0, 56.0));
+    }
+
+    #[test]
+    fn the_pill_window_keeps_the_open_width_and_only_the_pill_takes_clicks() {
+        let frame = Rect::new(0.0, 0.0, 1512.0, 982.0);
+        let visible = Rect::new(0.0, 70.0, 1512.0, 875.0);
+        let notch = IslandInfo::cocoa(frame, visible, Some((185.0, 32.0)));
+        assert_eq!(notch.pill_window_size(), (OPEN_WIDTH, 32.0));
+        assert_eq!(notch.pill_rect(), (141.5, 0.0, 185.0, 32.0));
+        let pill = IslandInfo::physical(area(0, 0, 1920, 1040), 1.0);
+        assert_eq!(pill.pill_window_size(), (468.0, 32.0));
+        assert_eq!(pill.pill_rect(), (134.0, 0.0, 200.0, 32.0));
     }
 
     #[test]
@@ -646,6 +783,20 @@ mod tests {
     }
 
     #[test]
+    fn anchors_compare_by_screen_and_scale() {
+        let physical = |work_area, scale| Anchor::Physical { work_area, scale };
+        let a = physical(area(0, 0, 1920, 1040), 1.0);
+        assert!(a.same_as(&physical(area(0, 0, 1920, 1040), 1.0)));
+        assert!(!a.same_as(&physical(area(0, 0, 1920, 1040), 1.5)));
+        assert!(!a.same_as(&physical(area(0, 40, 1920, 1000), 1.0)));
+        let mac = Anchor::Cocoa {
+            screen: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        };
+        assert!(mac.same_as(&mac));
+        assert!(!mac.same_as(&a));
+    }
+
+    #[test]
     fn physical_bounds_hang_from_the_top_centre_of_the_work_area() {
         let (pos, size) = physical_bounds(area(0, 0, 1920, 1040), 1.0, 468.0, 300.0);
         assert_eq!((pos.x, pos.y, size.width, size.height), (726, 0, 468, 300));
@@ -666,15 +817,17 @@ mod tests {
     // ---- states ----
 
     #[test]
-    fn a_tray_click_opens_and_a_later_one_closes() {
+    fn a_tray_click_opens_a_later_one_collapses_and_the_next_expands() {
         let t0 = Instant::now();
         let mut island = shown_island(t0);
-        assert_eq!(island.toggle(t0 + ms(2000)), Step::Close(1));
-        assert_eq!(island.phase(), Phase::Closing);
-        assert!(island.close_overdue(1));
-        assert_eq!(island.destroyed(t0 + ms(2300)), Step::Nothing);
-        assert_eq!(island.phase(), Phase::Closed);
+        assert_eq!(island.toggle(t0 + ms(2000)), Step::Collapse(1));
+        assert_eq!(island.phase(), Phase::Collapsed);
+        // The window stays: no close, so nothing for a fallback to destroy.
         assert!(!island.close_overdue(1));
+        assert!(island.info.is_some());
+        assert_eq!(island.toggle(t0 + ms(3000)), Step::Expand);
+        assert_eq!(island.phase(), Phase::Open);
+        assert_eq!(island.toggle(t0 + ms(4000)), Step::Collapse(3));
     }
 
     #[test]
@@ -690,70 +843,151 @@ mod tests {
         let mut island = shown_island(t0);
         assert_eq!(island.toggle(t0 + ms(499)), Step::Focus);
         assert_eq!(island.phase(), Phase::Open);
-        assert_eq!(island.toggle(t0 + ms(500)), Step::Close(1));
+        assert_eq!(island.toggle(t0 + ms(500)), Step::Collapse(1));
+
+        // The same after an expand from the pill.
+        let mut island = collapsed_island(t0);
+        assert_eq!(island.toggle(t0 + ms(6000)), Step::Expand);
+        assert_eq!(island.toggle(t0 + ms(6300)), Step::Focus);
+        assert_eq!(island.focus_lost(t0 + ms(6300)), Step::Nothing);
+        assert_eq!(island.phase(), Phase::Open);
     }
 
     #[test]
-    fn a_click_that_already_closed_the_island_doesnt_reopen_it() {
+    fn a_click_that_already_collapsed_the_island_doesnt_expand_it() {
         let t0 = Instant::now();
-        let mut island = shown_island(t0);
         // Windows: the click on the tray icon takes the focus first…
-        assert_eq!(island.focus_lost(t0 + ms(5000)), Step::Close(1));
-        // …then reports the click, while the island is closing or already gone.
+        let mut island = collapsed_island(t0);
+        // …then reports the click, while the island is shrinking.
         assert_eq!(island.toggle(t0 + ms(5100)), Step::Nothing);
-        island.destroyed(t0 + ms(5150));
         assert_eq!(island.toggle(t0 + ms(5299)), Step::Nothing);
         // A later click opens it again.
-        assert_eq!(island.toggle(t0 + ms(5300)), Step::Open(2));
+        assert_eq!(island.toggle(t0 + ms(5300)), Step::Expand);
     }
 
     #[test]
-    fn losing_the_focus_closes_it_once() {
+    fn losing_the_focus_collapses_it_once() {
         let t0 = Instant::now();
         let mut island = shown_island(t0);
         // Right after the open: the second click of a double-click.
         assert_eq!(island.focus_lost(t0 + ms(300)), Step::Nothing);
         assert_eq!(island.phase(), Phase::Open);
-        assert_eq!(island.focus_lost(t0 + ms(800)), Step::Close(1));
-        // Idempotent: a second trigger doesn't start another close.
+        assert_eq!(island.focus_lost(t0 + ms(800)), Step::Collapse(1));
+        // Idempotent: a second trigger doesn't start another collapse.
         assert_eq!(island.focus_lost(t0 + ms(850)), Step::Nothing);
-        assert_eq!(island.toggle(t0 + ms(2000)), Step::Nothing);
-        assert_eq!(island.close_requested(t0 + ms(900)), (true, Step::Nothing));
+        assert_eq!(island.collapse_requested(t0 + ms(900)), Step::Nothing);
+        assert_eq!(island.phase(), Phase::Collapsed);
     }
 
     #[test]
-    fn a_close_request_starts_the_close_and_the_second_one_closes() {
+    fn the_page_collapses_and_expands_it() {
         let t0 = Instant::now();
         let mut island = shown_island(t0);
-        // Esc in the page: prevent the close, let the page save and animate.
+        // Only the pill can be expanded.
+        assert_eq!(island.expand_requested(t0 + ms(100)), Step::Nothing);
+        // Esc, even right after the open: a key press is never a stray click.
+        assert_eq!(island.collapse_requested(t0 + ms(100)), Step::Collapse(1));
+        // A click on the pill, even while it shrinks.
+        assert_eq!(island.expand_requested(t0 + ms(150)), Step::Expand);
+        assert_eq!(island.phase(), Phase::Open);
+        assert_eq!(island.collapse_requested(t0 + ms(2000)), Step::Collapse(3));
+    }
+
+    #[test]
+    fn the_window_shrinks_to_the_pill_once_per_collapse() {
+        let t0 = Instant::now();
+        let mut island = collapsed_island(t0);
+        assert!(!island.resizable());
+        // The page reports, then the fallback timer fires: one shrink.
+        assert!(island.shrink_due(1));
+        assert!(!island.shrink_due(1));
+        // Expanded meanwhile: neither the report nor the timer shrinks it.
+        let mut island = collapsed_island(t0);
+        assert_eq!(island.toggle(t0 + ms(6000)), Step::Expand);
+        assert!(island.resizable());
+        assert!(!island.shrink_due(1));
+        // A late report of the first collapse doesn't shrink the second one early.
+        assert_eq!(island.toggle(t0 + ms(7000)), Step::Collapse(3));
+        assert!(!island.shrink_due(1));
+        assert!(island.shrink_due(3));
+    }
+
+    #[test]
+    fn only_a_close_request_closes_it() {
+        let t0 = Instant::now();
+        // The close button or ⌘W: prevent the close, let the page save and animate.
+        let mut island = shown_island(t0);
         assert_eq!(
             island.close_requested(t0 + ms(100)),
             (false, Step::Close(1))
         );
         // The page closes its window when it's done.
         assert_eq!(island.close_requested(t0 + ms(400)), (true, Step::Nothing));
+        // From the pill too.
+        let mut island = collapsed_island(t0);
+        assert_eq!(
+            island.close_requested(t0 + ms(6000)),
+            (false, Step::Close(1))
+        );
+        assert_eq!(island.phase(), Phase::Closing);
+        assert!(!island.shrink_due(1));
+        assert!(island.close_overdue(1));
+        assert_eq!(island.destroyed(t0 + ms(6300)), Step::Nothing);
+        assert_eq!(island.phase(), Phase::Closed);
+        assert!(!island.close_overdue(1));
         // No island known: let it close.
         let mut closed = Island::default();
         assert_eq!(closed.close_requested(t0), (true, Step::Nothing));
     }
 
     #[test]
-    fn open_from_the_menu_focuses_or_opens_or_waits_for_the_close() {
+    fn after_a_close_the_tray_opens_it_again() {
+        let t0 = Instant::now();
+        let mut island = shown_island(t0);
+        island.close_requested(t0 + ms(1000));
+        // Windows: a tray click right behind the click that closed it.
+        assert_eq!(island.toggle(t0 + ms(1100)), Step::Nothing);
+        island.destroyed(t0 + ms(1200));
+        assert_eq!(island.toggle(t0 + ms(1299)), Step::Nothing);
+        assert_eq!(island.toggle(t0 + ms(1300)), Step::Open(2));
+    }
+
+    #[test]
+    fn a_window_mode_window_closes_instead_of_collapsing() {
+        let t0 = Instant::now();
+        let mut island = shown_island(t0);
+        island.info = Some(IslandInfo::window());
+        assert_eq!(island.toggle(t0 + ms(2000)), Step::Close(1));
+        assert_eq!(island.phase(), Phase::Closing);
+        let mut island = shown_island(t0);
+        island.info = Some(IslandInfo::window());
+        assert_eq!(island.collapse_requested(t0 + ms(2000)), Step::Close(1));
+    }
+
+    #[test]
+    fn open_from_the_menu_focuses_expands_opens_or_waits_for_the_close() {
         let t0 = Instant::now();
         let mut island = Island::default();
         assert_eq!(island.open_main(t0), Step::Open(1));
         assert_eq!(island.open_main(t0 + ms(10)), Step::Nothing);
+        island.info = Some(IslandInfo::physical(area(0, 0, 1920, 1040), 1.0));
         assert!(island.loaded(1, t0 + ms(200)));
         assert_eq!(island.open_main(t0 + ms(300)), Step::Focus);
+        // From the pill, even right after it collapsed: the menu is no stray click.
+        assert_eq!(island.focus_lost(t0 + ms(1000)), Step::Collapse(1));
+        assert_eq!(island.open_main(t0 + ms(1010)), Step::Expand);
 
         // While closing: open again once the window is gone.
-        assert_eq!(island.focus_lost(t0 + ms(1000)), Step::Close(1));
-        assert_eq!(island.open_main(t0 + ms(1010)), Step::Nothing);
-        assert_eq!(island.destroyed(t0 + ms(1300)), Step::Open(2));
+        assert_eq!(
+            island.close_requested(t0 + ms(2000)),
+            (false, Step::Close(1))
+        );
+        assert_eq!(island.open_main(t0 + ms(2010)), Step::Nothing);
+        assert_eq!(island.destroyed(t0 + ms(2300)), Step::Open(2));
         assert_eq!(island.phase(), Phase::Opening);
         // The menu ignores the tray's close guard.
         let mut island = shown_island(t0);
-        island.toggle(t0 + ms(1000));
+        island.close_requested(t0 + ms(1000));
         island.destroyed(t0 + ms(1050));
         assert_eq!(island.open_main(t0 + ms(1100)), Step::Open(2));
     }
@@ -763,7 +997,8 @@ mod tests {
         let t0 = Instant::now();
         let mut island = Island::default();
         assert_eq!(island.toggle(t0), Step::Open(1));
-        // A slow cold start: the user clicks again before the page loaded.
+        // A slow cold start: the user clicks again before the page loaded. It was
+        // never shown, so there's no pill to leave: it closes.
         assert_eq!(island.toggle(t0 + ms(900)), Step::Close(1));
         assert!(!island.loaded(1, t0 + ms(1000)));
         assert_eq!(island.phase(), Phase::Closing);
@@ -773,7 +1008,7 @@ mod tests {
     fn late_callbacks_of_an_earlier_island_are_ignored() {
         let t0 = Instant::now();
         let mut island = shown_island(t0);
-        island.toggle(t0 + ms(1000));
+        island.close_requested(t0 + ms(1000));
         island.destroyed(t0 + ms(1100));
         assert_eq!(island.toggle(t0 + ms(1500)), Step::Open(2));
         // The first island's fallback timer and page load must not touch the second.
@@ -799,15 +1034,16 @@ mod tests {
     #[test]
     fn the_window_going_away_clears_what_the_page_was_told() {
         let t0 = Instant::now();
-        let mut island = shown_island(t0);
-        island.info = Some(IslandInfo::window());
+        let mut island = collapsed_island(t0);
         island.anchor = Some(Anchor::Cocoa {
             screen: Rect::new(0.0, 0.0, 10.0, 10.0),
         });
         // The OS closed it without asking.
-        island.destroyed(t0 + ms(1000));
+        island.destroyed(t0 + ms(6000));
+        assert_eq!(island.phase(), Phase::Closed);
         assert_eq!(island.info, None);
         assert!(island.anchor.is_none());
+        assert_eq!(island.toggle(t0 + ms(7000)), Step::Open(2));
     }
 
     #[test]

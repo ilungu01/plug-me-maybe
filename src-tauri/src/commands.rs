@@ -4,6 +4,7 @@
 
 use tauri::{AppHandle, Emitter, Manager, State as TauriState, WebviewWindow};
 
+use crate::island::IslandInfo;
 use crate::model::AlertCard;
 use crate::service::{AppState, Snapshot};
 use crate::settings::{self, Settings};
@@ -14,6 +15,13 @@ pub const DEVICES_UPDATED: &str = "devices-updated";
 /// Sent to the island when it should close (PLAN §5.1): the page saves a pending
 /// settings edit, plays its close animation and closes its window.
 pub const ISLAND_CLOSE: &str = "island-close";
+/// Sent to the island when it should shrink into its pill, with the collapse's turn:
+/// the page saves a pending settings edit, shrinks, then calls `island_shrunk` with
+/// that turn.
+pub const ISLAND_COLLAPSE: &str = "island-collapse";
+/// Sent to the island's pill when it should grow again, with the [`IslandInfo`] of
+/// the screen it is on now.
+pub const ISLAND_EXPAND: &str = "island-expand";
 /// Sent to one alert card with its [`AlertCard`] when its level or estimate changed.
 pub const ALERT_UPDATED: &str = "alert-updated";
 
@@ -62,6 +70,32 @@ pub fn island_resize(app: AppHandle, window: WebviewWindow, height: f64) {
     }
 }
 
+/// The pill was clicked (or Enter or Space pressed on it): open it again.
+#[tauri::command]
+pub fn island_expand(app: AppHandle, window: WebviewWindow) {
+    if window.label() == MAIN_LABEL {
+        crate::windows_ui::expand_island(&app);
+    }
+}
+
+/// Esc, or a click on the transparent padding: shrink into the pill. Window mode
+/// closes instead (the page calls `close()` there).
+#[tauri::command]
+pub fn island_collapse(app: AppHandle, window: WebviewWindow) {
+    if window.label() == MAIN_LABEL {
+        crate::windows_ui::collapse_island(&app);
+    }
+}
+
+/// The page has shrunk into the pill of collapse `turn`: Rust makes the window the
+/// pill's size and lets clicks beside it through.
+#[tauri::command]
+pub fn island_shrunk(app: AppHandle, window: WebviewWindow, turn: u64) {
+    if window.label() == MAIN_LABEL {
+        crate::windows_ui::island_shrunk(&app, turn);
+    }
+}
+
 /// Pushes a fresh [`Snapshot`] to the island, if it is open. With no island there is
 /// nothing to do, so no webview is ever woken up for nothing.
 pub fn emit_devices_updated(app: &AppHandle) {
@@ -78,6 +112,20 @@ pub fn emit_devices_updated(app: &AppHandle) {
 pub fn emit_island_close(app: &AppHandle) {
     if let Err(e) = app.emit_to(MAIN_LABEL, ISLAND_CLOSE, ()) {
         eprintln!("window: cannot send {ISLAND_CLOSE}: {e}");
+    }
+}
+
+/// Asks the island's page to shrink into its pill (see [`ISLAND_COLLAPSE`]).
+pub fn emit_island_collapse(app: &AppHandle, turn: u64) {
+    if let Err(e) = app.emit_to(MAIN_LABEL, ISLAND_COLLAPSE, turn) {
+        eprintln!("window: cannot send {ISLAND_COLLAPSE}: {e}");
+    }
+}
+
+/// Asks the island's pill to grow again (see [`ISLAND_EXPAND`]).
+pub fn emit_island_expand(app: &AppHandle, info: &IslandInfo) {
+    if let Err(e) = app.emit_to(MAIN_LABEL, ISLAND_EXPAND, info) {
+        eprintln!("window: cannot send {ISLAND_EXPAND}: {e}");
     }
 }
 
@@ -120,5 +168,42 @@ pub async fn dismiss_alert(window: WebviewWindow) -> Result<(), String> {
 pub fn emit_alert_updated(app: &AppHandle, label: &str, card: &AlertCard) {
     if let Err(e) = app.emit_to(label, ALERT_UPDATED, card) {
         eprintln!("window: cannot send {ALERT_UPDATED}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ui/shared.js` listens for these events and invokes these commands by name.
+    #[test]
+    fn the_page_uses_the_same_event_and_command_names() {
+        let page = include_str!("../../ui/shared.js");
+        let events = [
+            DEVICES_UPDATED,
+            ISLAND_CLOSE,
+            ISLAND_COLLAPSE,
+            ISLAND_EXPAND,
+            ALERT_UPDATED,
+        ];
+        for event in events {
+            assert!(page.contains(&format!("'{event}'")), "event {event}");
+        }
+        // The commands the app allows, as `build.rs` lists them.
+        let build = include_str!("../build.rs");
+        let list = build
+            .split_once("const COMMANDS: &[&str] = &[")
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .map(|(list, _)| list)
+            .expect("build.rs lists the commands");
+        let commands: Vec<&str> = list
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.split_once('"'))
+            .map(|(name, _)| name)
+            .collect();
+        assert!(commands.contains(&"island_shrunk"), "{commands:?}");
+        for command in commands {
+            assert!(page.contains(&format!("'{command}'")), "command {command}");
+        }
     }
 }
