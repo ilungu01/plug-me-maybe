@@ -129,6 +129,19 @@ impl Coarse {
     }
 }
 
+/// What a device says about charging, when it says anything. For a device that says
+/// nothing, the monitor infers [`Charge::Charging`] from a rising level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Charge {
+    /// Taking a charge.
+    Charging,
+    /// On power, and full.
+    Full,
+    /// Running on its battery, or on power without charging.
+    NotCharging,
+}
+
 /// One device as a source reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +166,10 @@ pub struct Device {
     pub coarse: Option<Coarse>,
     /// Named sub-batteries, e.g. `Left`, `Right`, `Case` for earbuds.
     pub components: BTreeMap<String, u8>,
+    /// What it says about charging; `None` when it says nothing. Not sent to the
+    /// frontend: [`DeviceView::charge`] is what it shows.
+    #[serde(skip)]
+    pub charge: Option<Charge>,
     /// Which backend produced it (`bluez`, `windows`, `hedgehog-case`, `iokit`, `demo`, …).
     pub source: &'static str,
 }
@@ -175,6 +192,7 @@ impl Device {
             battery,
             coarse: None,
             components: BTreeMap::new(),
+            charge: None,
             source,
         }
     }
@@ -213,6 +231,12 @@ impl Device {
     /// A level reported only as a word.
     pub fn coarse(mut self, level: Coarse) -> Self {
         self.coarse = Some(level);
+        self
+    }
+
+    /// What it says about charging.
+    pub fn charge(mut self, charge: Charge) -> Self {
+        self.charge = Some(charge);
         self
     }
 
@@ -392,22 +416,44 @@ pub struct DeviceView {
     /// [`Device::effective_battery`].
     pub effective: Option<u8>,
     pub level: Option<Level>,
-    /// Whole minutes until it switches off, once an estimate exists.
+    /// Whole minutes until it switches off, once an estimate exists; never while it
+    /// charges.
     pub minutes_left: Option<f64>,
+    /// [`Charge::Charging`] or [`Charge::Full`] while it charges or sits full on power:
+    /// as the device says, or, when it says nothing, as the monitor infers from a rising
+    /// level. `None` otherwise.
+    pub charge: Option<Charge>,
     /// 1 for a device listed under its receiver, else 0. Set by [`sort_for_display`].
     pub depth: u8,
 }
 
 impl DeviceView {
-    pub fn new(device: Device, th: Thresholds, minutes_left: Option<f64>) -> Self {
+    /// `inferred_charging`: the monitor's guess, for a device that says nothing.
+    pub fn new(
+        device: Device,
+        th: Thresholds,
+        minutes_left: Option<f64>,
+        inferred_charging: bool,
+    ) -> Self {
         let effective = device.effective_battery();
+        let charge = match device.charge {
+            Some(Charge::NotCharging) => None,
+            Some(charge) => Some(charge),
+            None => inferred_charging.then_some(Charge::Charging),
+        };
         Self {
             level: effective.map(|b| th.level(b)),
             effective,
-            minutes_left: minutes_left.map(f64::round),
+            minutes_left: minutes_left.filter(|_| charge.is_none()).map(f64::round),
+            charge,
             depth: 0,
             device,
         }
+    }
+
+    /// Whether it charges or sits full on power: then its level needs no warning.
+    pub fn charging(&self) -> bool {
+        self.charge.is_some()
     }
 }
 
@@ -579,13 +625,18 @@ mod tests {
 
     #[test]
     fn device_view_derives_level_and_rounds_minutes() {
-        let view = DeviceView::new(Device::new("a", "Mouse", Some(18), "test"), TH, Some(53.6));
+        let view = DeviceView::new(
+            Device::new("a", "Mouse", Some(18), "test"),
+            TH,
+            Some(53.6),
+            false,
+        );
         assert_eq!(view.effective, Some(18));
         assert_eq!(view.level, Some(Level::Low));
         assert_eq!(view.minutes_left, Some(54.0));
         assert_eq!(view.depth, 0);
 
-        let unknown = DeviceView::new(Device::new("b", "Speaker", None, "test"), TH, None);
+        let unknown = DeviceView::new(Device::new("b", "Speaker", None, "test"), TH, None, false);
         assert_eq!((unknown.effective, unknown.level), (None, None));
     }
 
@@ -595,7 +646,7 @@ mod tests {
             .usb()
             .kind(Kind::Mouse)
             .parent("r");
-        let json = serde_json::to_value(DeviceView::new(device, TH, None)).unwrap();
+        let json = serde_json::to_value(DeviceView::new(device, TH, None, false)).unwrap();
         assert_eq!(json["id"], "a");
         assert_eq!(json["name"], "Mouse");
         assert_eq!(json["transport"], "usb");
@@ -605,7 +656,51 @@ mod tests {
         assert!(json["coarse"].is_null());
         assert_eq!(json["effective"], 18);
         assert_eq!(json["level"], "low");
+        assert!(json["charge"].is_null());
         assert_eq!(json["depth"], 0);
+    }
+
+    #[test]
+    fn a_view_charges_as_the_device_says_or_else_as_the_monitor_infers() {
+        let mouse = || Device::new("a", "Mouse", Some(18), "test");
+        let view = |device: Device, inferred| DeviceView::new(device, TH, Some(40.0), inferred);
+
+        let said = view(mouse().charge(Charge::Charging), false);
+        assert_eq!(said.charge, Some(Charge::Charging));
+        assert!(said.charging());
+        // No time left while it charges; the level and its warning stay as they are.
+        assert_eq!(said.minutes_left, None);
+        assert_eq!(said.level, Some(Level::Low));
+
+        assert_eq!(
+            view(mouse().charge(Charge::Full), false).charge,
+            Some(Charge::Full)
+        );
+        assert_eq!(view(mouse(), true).charge, Some(Charge::Charging));
+        // What the device says wins over the guess.
+        let not = view(mouse().charge(Charge::NotCharging), true);
+        assert_eq!(not.charge, None);
+        assert!(!not.charging());
+        assert_eq!(not.minutes_left, Some(40.0));
+        assert_eq!(view(mouse(), false).charge, None);
+    }
+
+    #[test]
+    fn only_the_views_charge_reaches_the_frontend() {
+        let device = Device::new("a", "Mouse", Some(18), "test").charge(Charge::NotCharging);
+        let json = serde_json::to_value(DeviceView::new(device, TH, None, true)).unwrap();
+        assert!(json["charge"].is_null());
+        let device = Device::new("a", "Mouse", Some(18), "test").charge(Charge::Full);
+        let json = serde_json::to_value(DeviceView::new(device, TH, None, false)).unwrap();
+        assert_eq!(json["charge"], "full");
+        let json = serde_json::to_value(DeviceView::new(
+            Device::new("a", "Mouse", Some(18), "test"),
+            TH,
+            None,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(json["charge"], "charging");
     }
 
     #[test]
@@ -678,11 +773,11 @@ mod tests {
     }
 
     fn view(id: &str, name: &str, battery: Option<u8>) -> DeviceView {
-        DeviceView::new(Device::new(id, name, battery, "test"), TH, None)
+        DeviceView::new(Device::new(id, name, battery, "test"), TH, None, false)
     }
 
     fn usb_view(device: Device) -> DeviceView {
-        DeviceView::new(device.usb(), TH, None)
+        DeviceView::new(device.usb(), TH, None, false)
     }
 
     fn order(views: &[DeviceView]) -> Vec<(&str, u8)> {

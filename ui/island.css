@@ -51,6 +51,7 @@
   --danger-text: #ffb4ab;
   --low-text: #f0c050;
   --critical-text: #ff8a80;
+  --charging: #30d158;
   --input-border: #8e8e93;
 }
 
@@ -412,6 +413,13 @@ html,
 
 .level-critical .tile {
   color: var(--critical-text);
+}
+
+/* A charging device, at any level: its tag and bar are green, like a charging battery.
+   Its icon stays plain, as for a level that needs no warning. */
+.device.charging {
+  --level-color: var(--charging);
+  --level-text: var(--charging);
 }
 
 .device-main {

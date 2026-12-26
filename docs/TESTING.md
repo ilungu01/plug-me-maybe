@@ -57,6 +57,18 @@ Terminal in System Settings → Notifications.
       cards appear.
 - [ ] *Pause alerts for 1 h*: no notifications or cards until the pause ends.
 
+## Charging
+- [ ] At start, the demo Travel Mouse (under the receiver) shows a green **Charging** tag and a
+      green bar, and its % rises. Its tray menu line ends "46 %, charging". After about 55 s it
+      shows **Charged** at 100 % ("100 %, charged"); 30 s later the tag goes and it drains.
+- [ ] The Headphones go low, then critical (a card appears) and run empty in about 70 s. Then they
+      charge without saying so: about 6 s after they start rising, **Charging** shows and their
+      card closes by itself. The tag goes when they reach 100 % and start draining.
+- [ ] While a device charges, the header and the tooltip don't name it, the tray icon has no dot
+      for it, and its row has no "≈ N min left".
+- [ ] About 11 min in, the Travel Mouse drains to 5 %, with its low and critical alerts on the way,
+      then shows **Charging** again, and its card closes.
+
 ## USB devices, without `--demo` (every OS)
 - [ ] Every USB device that is plugged in appears in the USB section, named as the OS names it,
       with its kind: a mouse as "mouse", a stick as "storage", a webcam as "webcam", a LAN
@@ -104,6 +116,9 @@ Terminal in System Settings → Notifications.
       stays, without a level.
 - [ ] A device with a battery that is connected over Bluetooth doesn't get a level from this
       section: it is listed in the Bluetooth section (next).
+- [ ] Plug the mouse (or the headset) into its charging cable: **Charging** shows at the next read,
+      as `upower -d` shows "charging". Once it is full, **Charged** (if the kernel says "Full").
+      Unplug it: the tag goes at the next read.
 
 ## Linux (BlueZ), without `--demo`
 - [ ] A connected BLE device that shows a battery % in the desktop's Bluetooth settings appears
@@ -124,6 +139,9 @@ Terminal in System Settings → Notifications.
       `sudo systemctl start bluetooth`: devices come back on their own.
 - [ ] Earbuds with per-bud batteries (if BlueZ publishes them) show Left/Right/Case in the
       window's detail line.
+- [ ] A controller whose level comes from the kernel shows **Charging** on its cable, as above.
+      Headphones whose level comes from BlueZ show **Charging** once their level has risen at two
+      checks in a row (see the macOS check below), and lose it when it drops.
 
 ## Windows, without `--demo`
 - [ ] Every device that shows a battery % in Settings → Bluetooth & devices appears once, with
@@ -151,6 +169,10 @@ Terminal in System Settings → Notifications.
       which are connected`, the list still matches Settings. If it says `can't tell which devices
       are connected`, the window says "Couldn't tell which Bluetooth devices are connected" and
       only devices with a level are listed.
+- [ ] A Bluetooth device with a level, put on its charger while connected, shows **Charging** once
+      its level has risen at two checks in a row (about 4 min at the 2-min interval; set 30 s in
+      Settings to see it sooner). Its alerts stop. Off the charger, the tag goes when the level
+      drops.
 
 ## Windows: the hedgehog-case flow (HyperX dongle)
 Every build logs the flow to `%TEMP%\plug-me-maybe-hedgehog-case.log` (open it with Win+R), one
@@ -200,6 +222,12 @@ dongle.
 - [ ] **VERIFY** With the Mac set to another language (System Settings → General → Language &
       Region; restart the app), the kinds still show ("keyboard", "headphones"…).
 - [ ] **VERIFY** A Bluetooth LE mouse or keyboard appears once, not twice.
+- [ ] **VERIFY** A Magic Mouse, Keyboard or Trackpad on its cable shows **Charging** at the next
+      check, as `pmset -g accps` shows it "charging", and **Charged** once that says "charged" (from
+      macOS's list of power sources, matched by name).
+- [ ] Headphones that report a level, put on their charger while connected, show **Charging** once
+      the level has risen at two checks in a row, and lose it when it drops or stops rising for a
+      while.
 - [ ] Activity Monitor: no `system_profiler` process lingers (it runs at most once a minute, for
       about a second), and the app otherwise idles at 0 % CPU.
 

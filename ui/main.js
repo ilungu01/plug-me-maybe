@@ -8,6 +8,7 @@
 import {
   LIMITS,
   api,
+  chargeLabel,
   coarseLabel,
   detailLine,
   formatPercent,
@@ -148,7 +149,8 @@ function deviceRow(device, next) {
     /** @type {DocumentFragment} */ (els.rowTemplate.content.cloneNode(true)).firstElementChild
   );
   rowIds.set(row, device.id);
-  row.classList.add(levelClass(device.level));
+  // A charging device is green at any level: its level isn't a worry.
+  row.classList.add(device.charge ? 'charging' : levelClass(device.level));
   // Devices behind a receiver are listed right after it, indented, with a line from
   // the receiver's icon to theirs.
   const nextDepth = next?.depth ?? 0;
@@ -168,8 +170,12 @@ function deviceRow(device, next) {
     ? `${device.name} (${kinds})`
     : device.name;
 
-  // A level reported only as a word shows the word, with no % and no bar.
-  const label = device.coarse ? coarseLabel(device.coarse) : levelLabel(device.level);
+  // A level reported only as a word shows the word, with no % and no bar. "Charging"
+  // takes the place of a warning, and goes before a word.
+  const charge = chargeLabel(device.charge);
+  const label = device.coarse
+    ? [charge, coarseLabel(device.coarse)].filter(Boolean).join(' · ')
+    : charge || levelLabel(device.level);
   const tag = /** @type {HTMLElement} */ (row.querySelector('.tag'));
   tag.textContent = label;
   tag.hidden = !label;

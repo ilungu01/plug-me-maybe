@@ -17,11 +17,13 @@ export const EVENTS = Object.freeze({
  * @typedef {'usb' | 'bluetooth'} Transport
  * @typedef {keyof typeof KIND_LABELS} Kind
  * @typedef {'critical' | 'low' | 'normal' | 'high' | 'full'} Coarse
+ * @typedef {'charging' | 'full'} Charge
  * @typedef {{ id: string, name: string, transport: Transport, kinds: Kind[],
  *             receiver: boolean, parent: string | null, battery: number | null,
  *             coarse: Coarse | null, components: Record<string, number>, source: string,
  *             effective: number | null, level: Level | null,
- *             minutesLeft: number | null, depth: number }} DeviceView
+ *             minutesLeft: number | null, charge: Charge | null,
+ *             depth: number }} DeviceView
  * @typedef {{ source: SourceKind, message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
  *             notifications: boolean, popup: boolean, showBuiltIn: boolean }} Settings
@@ -140,6 +142,12 @@ export function levelLabel(/** @type {Level | null} */ level) {
   return level === 'low' ? 'Low' : level === 'critical' ? 'Critical' : '';
 }
 
+/** "Charging" or "Charged" while a device charges or sits full on power, else "". Its
+ * level then needs no warning. */
+export function chargeLabel(/** @type {Charge | null} */ charge) {
+  return charge === 'charging' ? 'Charging' : charge === 'full' ? 'Charged' : '';
+}
+
 /** CSS class for a level; `level-unknown` when there is no data. */
 export function levelClass(/** @type {Level | null} */ level) {
   return `level-${level ?? 'unknown'}`;
@@ -236,12 +244,14 @@ export function summaryText(/** @type {Snapshot} */ s) {
   return parts.join(' · ');
 }
 
-/** The low or critical device with the lowest battery; the first one on a tie. */
+/** The low or critical device with the lowest battery that isn't charging; the first one
+ * on a tie. */
 function mostUrgent(/** @type {DeviceView[]} */ devices) {
   /** @type {DeviceView | null} */
   let lowest = null;
   for (const device of devices) {
     if (device.level !== 'low' && device.level !== 'critical') continue;
+    if (device.charge) continue;
     if (lowest === null || (device.effective ?? 100) < (lowest.effective ?? 100)) lowest = device;
   }
   return lowest;

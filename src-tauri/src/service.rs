@@ -163,7 +163,8 @@ impl State {
             .into_iter()
             .map(|d| {
                 let minutes = self.monitor.minutes_left(&d.id);
-                DeviceView::new(d, th, minutes)
+                let inferred = self.monitor.inferred_charging(&d.id);
+                DeviceView::new(d, th, minutes, inferred)
             })
             .collect();
         let views = model::sort_for_display(views);

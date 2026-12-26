@@ -26,7 +26,7 @@ mod windows;
 use std::collections::HashMap;
 
 use super::kind::{HidUsage, UsbClass, kinds_from_hid_usages, kinds_of_usb_device};
-use crate::model::{Coarse, Device, Kind};
+use crate::model::{Charge, Coarse, Device, Kind};
 
 pub const SOURCE: &str = "usb";
 
@@ -87,9 +87,21 @@ pub struct PowerSupply {
     pub level: Option<String>,
     /// `model_name`.
     pub model_name: Option<String>,
+    /// `status`: "Charging", "Discharging", "Full", "Not charging" or "Unknown".
+    pub status: Option<String>,
 }
 
 impl PowerSupply {
+    /// What its `status` says about charging; nothing for "Unknown", or no status.
+    pub fn charge(&self) -> Option<Charge> {
+        match self.status.as_deref().map(str::trim) {
+            Some("Charging") => Some(Charge::Charging),
+            Some("Full") => Some(Charge::Full),
+            Some("Discharging" | "Not charging") => Some(Charge::NotCharging),
+            _ => None,
+        }
+    }
+
     /// Its level: `capacity` in %, or else its `capacity_level` word. "Unknown", or
     /// nothing, gives no level.
     pub fn level(&self) -> (Option<u8>, Option<Coarse>) {
@@ -158,12 +170,13 @@ fn row(info: &UsbInfo, id: &str) -> Device {
     };
     let name = product.map_or_else(|| fallback_name(info, &kinds), str::to_owned);
     // A battery whose device is off (`online` = 0) has no level worth showing.
-    let (battery, coarse) = info
+    let power = info
         .battery
         .as_ref()
-        .filter(|power| power.online != Some(false))
-        .map_or((None, None), PowerSupply::level);
+        .filter(|power| power.online != Some(false));
+    let (battery, coarse) = power.map_or((None, None), PowerSupply::level);
     let mut device = Device::new(id, name, battery, SOURCE).usb().kinds(kinds);
+    device.charge = power.and_then(PowerSupply::charge);
     if receiver {
         device = device.receiver();
     }
@@ -186,6 +199,7 @@ fn child_row(child: &Child, id: String, receiver_id: &str) -> Option<Device> {
         .usb()
         .kinds(kinds_from_hid_usages(&child.usages))
         .parent(receiver_id);
+    device.charge = power.charge();
     if let Some(coarse) = coarse {
         device = device.coarse(coarse);
     }
@@ -769,8 +783,58 @@ mod tests {
         assert_eq!(row.kinds_text(), "mouse or keyboard");
     }
 
+    #[test]
+    fn the_kernels_status_says_whether_it_charges() {
+        let charge = |status: Option<&str>| {
+            PowerSupply {
+                status: status.map(str::to_owned),
+                ..PowerSupply::default()
+            }
+            .charge()
+        };
+        assert_eq!(charge(Some("Charging")), Some(Charge::Charging));
+        assert_eq!(charge(Some("Full")), Some(Charge::Full));
+        assert_eq!(charge(Some("Discharging")), Some(Charge::NotCharging));
+        assert_eq!(charge(Some("Not charging")), Some(Charge::NotCharging));
+        assert_eq!(charge(Some("Unknown")), None);
+        assert_eq!(charge(None), None);
+    }
+
+    #[test]
+    fn a_battery_brings_its_charge_unless_its_device_is_off() {
+        let charging = |online| PowerSupply {
+            online,
+            capacity: Some(40),
+            status: Some("Charging".into()),
+            ..PowerSupply::default()
+        };
+        let mut own = usb(0x054C, 0x0CE6, "DualSense Wireless Controller", &[3]);
+        own.battery = Some(charging(None));
+        let child = child(
+            1,
+            0x4082,
+            "Logitech MX Master 3",
+            Some(charging(Some(true))),
+        );
+        let mut receiver = usb(0x046D, 0xC52B, "USB Receiver", &[3]);
+        receiver.children = vec![child];
+        let rows = devices(&[own.clone(), receiver], false);
+        let charges: Vec<_> = rows.iter().map(|d| (d.name.as_str(), d.charge)).collect();
+        assert_eq!(
+            charges,
+            [
+                ("DualSense Wireless Controller", Some(Charge::Charging)),
+                ("USB Receiver", None),
+                ("Logitech MX Master 3", Some(Charge::Charging)),
+            ]
+        );
+        own.battery = Some(charging(Some(false)));
+        assert_eq!(devices(&[own], false)[0].charge, None);
+    }
+
     fn power(online: Option<bool>, capacity: Option<u8>, level: Option<&str>) -> PowerSupply {
         PowerSupply {
+            status: None,
             online,
             capacity,
             level: level.map(str::to_owned),

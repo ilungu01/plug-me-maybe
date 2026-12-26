@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Alert, Device, Level, Thresholds};
+use crate::model::{Alert, Charge, Device, Level, Thresholds};
 
 /// Re-arm margin in percent: an alert level is cleared only once the battery is this
 /// far above the threshold, so a level wobbling around a threshold doesn't re-alert.
@@ -16,6 +16,17 @@ pub const HYSTERESIS: u8 = 5;
 pub const HISTORY_CAP: usize = 240;
 /// A rise of more than this many percent means the device is charging: history resets.
 const CHARGE_JUMP: f64 = 2.0;
+/// For a device that doesn't say whether it charges: it counts as charging after this
+/// many rises in a row with no drop, more than [`CHARGE_JUMP`] in all. One rise isn't
+/// enough: a level estimated from the voltage can recover a little at rest, and one
+/// given in steps can flip between two of them.
+const CHARGE_RISES: u32 = 2;
+/// ...and while its last rise is recent: at most this old,
+const CHARGE_HOLD_MIN_SECS: f64 = 600.0;
+/// ...or one and a half times the time between its last two rises when that's longer
+/// (a level given in 10 % steps rises seldom), up to this. A level that has stopped
+/// rising may be full, or off the charger. A rise after a longer gap starts a new climb.
+const CHARGE_HOLD_MAX_SECS: f64 = 1800.0;
 /// Only samples this recent feed the estimate.
 const ESTIMATE_WINDOW_SECS: f64 = 3600.0;
 const ESTIMATE_MIN_SAMPLES: usize = 3;
@@ -94,10 +105,28 @@ struct DeviceState {
     /// `(time, level)` samples, oldest first.
     history: VecDeque<(f64, f64)>,
     last_seen: f64,
+    /// The last `(time, level)` recorded, kept when the history resets.
+    last_level: Option<(f64, f64)>,
+    /// The level climbing without a drop, if it is.
+    climb: Option<Climb>,
+    /// Whether it was charging at the last update, as it said or as inferred.
+    charging: bool,
+}
+
+/// A level going up with no drop.
+#[derive(Debug, Clone, Copy)]
+struct Climb {
+    /// The level it started from.
+    from: f64,
+    rises: u32,
+    last_rise: f64,
+    /// Seconds between the last two rises, once there are two.
+    pace: Option<f64>,
 }
 
 impl DeviceState {
     fn record(&mut self, now: f64, level: f64) {
+        self.follow_climb(now, level);
         if self
             .history
             .back()
@@ -109,6 +138,57 @@ impl DeviceState {
             self.history.pop_front();
         }
         self.history.push_back((now, level));
+    }
+
+    fn follow_climb(&mut self, now: f64, level: f64) {
+        if let Some((then, last)) = self.last_level {
+            if now - then > CHARGE_HOLD_MAX_SECS {
+                // How it got here, so long after, says nothing about now.
+                self.climb = None;
+            }
+            if level > last {
+                match &mut self.climb {
+                    Some(climb) => {
+                        climb.pace = Some(now - climb.last_rise);
+                        climb.rises += 1;
+                        climb.last_rise = now;
+                    }
+                    None => {
+                        self.climb = Some(Climb {
+                            from: last,
+                            rises: 1,
+                            last_rise: now,
+                            pace: None,
+                        });
+                    }
+                }
+            } else if level < last {
+                self.climb = None;
+            }
+        }
+        self.last_level = Some((now, level));
+    }
+
+    /// No level to follow: a word stands for a range, not a measurement.
+    fn forget_levels(&mut self) {
+        self.history.clear();
+        self.last_level = None;
+        self.climb = None;
+    }
+
+    /// Whether the level climbs like a charging battery's: [`CHARGE_RISES`] rises with
+    /// no drop, more than [`CHARGE_JUMP`] in all, the last one recent (see
+    /// [`CHARGE_HOLD_MIN_SECS`] and [`CHARGE_HOLD_MAX_SECS`]).
+    fn climbing(&self, now: f64) -> bool {
+        let (Some(climb), Some((_, level))) = (self.climb, self.last_level) else {
+            return false;
+        };
+        let hold = climb.pace.map_or(CHARGE_HOLD_MIN_SECS, |pace| {
+            (1.5 * pace).clamp(CHARGE_HOLD_MIN_SECS, CHARGE_HOLD_MAX_SECS)
+        });
+        climb.rises >= CHARGE_RISES
+            && level - climb.from > CHARGE_JUMP
+            && now - climb.last_rise <= hold
     }
 
     fn rearm(&mut self, battery: u8, th: Thresholds) {
@@ -159,15 +239,26 @@ impl Monitor {
             state.last_seen = now;
             if device.coarse.is_some() {
                 // A word stands for a range, not a measurement: no estimate from it.
-                state.history.clear();
+                state.forget_levels();
             } else {
                 state.record(now, f64::from(battery));
             }
 
             let before = state.alerted;
             state.rearm(battery, th);
-            if before == Level::Critical && state.alerted != Level::Critical {
+            let charging = match device.charge {
+                Some(charge) => charge != Charge::NotCharging,
+                None => state.climbing(now),
+            };
+            let was_charging = std::mem::replace(&mut state.charging, charging);
+            // A critical card closes when the level recovers, or when charging starts.
+            // A charging device has none: it is taken care of, so it raises no alerts.
+            let may_have_card = before == Level::Critical && !was_charging;
+            if may_have_card && (state.alerted != Level::Critical || charging) {
                 out.resolved.push(device.id.clone());
+            }
+            if charging {
+                continue;
             }
 
             match state.snoozed_until {
@@ -227,10 +318,21 @@ impl Monitor {
         self.paused_until.filter(|&until| self.clock.now() < until)
     }
 
-    /// Estimated minutes until the device switches off.
+    /// Estimated minutes until the device switches off; none while it charges.
     pub fn minutes_left(&self, device_id: &str) -> Option<f64> {
-        let state = self.devices.get(device_id)?;
+        let state = self
+            .devices
+            .get(device_id)
+            .filter(|state| !state.charging)?;
         estimate_minutes(&state.history, self.clock.now())
+    }
+
+    /// Whether the device's level climbs like a charging battery's: what the view shows
+    /// for a device that doesn't say whether it charges.
+    pub fn inferred_charging(&self, device_id: &str) -> bool {
+        self.devices
+            .get(device_id)
+            .is_some_and(|state| state.climbing(self.clock.now()))
     }
 }
 
@@ -286,6 +388,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::model::Coarse;
 
     const TH: Thresholds = Thresholds {
         low: 20,
@@ -681,6 +784,185 @@ mod tests {
         h.feed(53); // +6 %: charging
         assert_eq!(h.monitor.devices["AA:BB:CC:DD:EE:01"].history.len(), 1);
         assert_eq!(h.monitor.minutes_left("AA:BB:CC:DD:EE:01"), None);
+    }
+
+    // ---- charging ----
+
+    const ID: &str = "AA:BB:CC:DD:EE:01";
+
+    /// Feeds the levels two minutes apart.
+    fn feed_every_2_min(h: &mut Harness, levels: &[u8]) {
+        for &level in levels {
+            h.advance(120.0);
+            h.feed(level);
+        }
+    }
+
+    #[test]
+    fn a_level_that_keeps_rising_counts_as_charging() {
+        let mut h = Harness::new();
+        h.feed(40);
+        feed_every_2_min(&mut h, &[41, 42]);
+        // Two rises, but only 2 % in all.
+        assert!(!h.monitor.inferred_charging(ID));
+        feed_every_2_min(&mut h, &[43]);
+        assert!(h.monitor.inferred_charging(ID));
+        // Flat for a while: still charging while the last rise is at most 10 min old.
+        feed_every_2_min(&mut h, &[43, 43, 43, 43, 43]);
+        assert!(h.monitor.inferred_charging(ID));
+        feed_every_2_min(&mut h, &[43]);
+        assert!(!h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn a_drop_ends_the_climb() {
+        let mut h = Harness::new();
+        h.feed(40);
+        feed_every_2_min(&mut h, &[42, 44]);
+        assert!(h.monitor.inferred_charging(ID));
+        feed_every_2_min(&mut h, &[43]);
+        assert!(!h.monitor.inferred_charging(ID));
+        // A new climb starts from the drop.
+        feed_every_2_min(&mut h, &[44, 45]);
+        assert!(!h.monitor.inferred_charging(ID));
+        feed_every_2_min(&mut h, &[46]);
+        assert!(h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn one_jump_alone_is_not_charging() {
+        let mut h = Harness::new();
+        h.feed(40);
+        feed_every_2_min(&mut h, &[50]);
+        assert!(!h.monitor.inferred_charging(ID));
+        feed_every_2_min(&mut h, &[51]);
+        assert!(h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn a_level_given_as_a_word_never_counts_as_charging() {
+        let mut h = Harness::new();
+        h.feed(40);
+        feed_every_2_min(&mut h, &[42, 44]);
+        assert!(h.monitor.inferred_charging(ID));
+        h.feed_device(&mouse(100).coarse(Coarse::Full));
+        assert!(!h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn no_alerts_while_a_device_says_it_charges() {
+        let mut h = Harness::new();
+        let update = h.feed_device(&mouse(8).charge(Charge::Charging));
+        assert!(update.alerts.is_empty());
+        assert!(
+            h.feed_device(&mouse(9).charge(Charge::Full))
+                .alerts
+                .is_empty()
+        );
+        // Off the charger, still critical: now it alerts.
+        let update = h.feed_device(&mouse(9).charge(Charge::NotCharging));
+        let levels: Vec<Level> = update.alerts.iter().map(|a| a.level).collect();
+        assert_eq!(levels, [Level::Critical]);
+    }
+
+    #[test]
+    fn the_critical_card_closes_when_charging_starts() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(8), [Level::Critical]);
+        let update = h.feed_device(&mouse(8).charge(Charge::Charging));
+        assert_eq!(update.resolved, [ID]);
+        // Only when it starts.
+        assert!(
+            h.feed_device(&mouse(9).charge(Charge::Charging))
+                .resolved
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_inferred_charge_also_closes_the_card_and_hides_the_estimate() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(9), [Level::Critical]);
+        h.advance(120.0);
+        assert!(h.feed_device(&mouse(10)).resolved.is_empty());
+        h.advance(120.0);
+        // Two rises, 3 % in all: charging. 12 % isn't past the re-arm margin yet.
+        assert_eq!(h.feed_device(&mouse(12)).resolved, [ID]);
+        assert_eq!(h.monitor.minutes_left(ID), None);
+        // Past it, the card is already closed.
+        h.advance(120.0);
+        assert!(h.feed_device(&mouse(20)).resolved.is_empty());
+    }
+
+    #[test]
+    fn a_level_that_rises_in_big_steps_holds_its_charge_between_them() {
+        let mut h = Harness::new();
+        let every_15_min = |h: &mut Harness, level| {
+            h.advance(900.0);
+            h.feed(level);
+        };
+        h.feed(30);
+        every_15_min(&mut h, 40);
+        every_15_min(&mut h, 50);
+        assert!(h.monitor.inferred_charging(ID));
+        // 15 min between rises: it holds for 22.5 min.
+        every_15_min(&mut h, 50);
+        assert!(h.monitor.inferred_charging(ID));
+        every_15_min(&mut h, 50);
+        assert!(!h.monitor.inferred_charging(ID));
+
+        // Never longer than 30 min.
+        let mut h = Harness::new();
+        h.feed(30);
+        for level in [40, 50] {
+            h.advance(1500.0);
+            h.feed(level);
+        }
+        h.advance(1800.0);
+        assert!(h.monitor.inferred_charging(ID));
+        h.advance(1.0);
+        assert!(!h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn a_rise_after_a_long_gap_starts_a_new_climb() {
+        let mut h = Harness::new();
+        h.feed(40);
+        feed_every_2_min(&mut h, &[41]);
+        // Away for two hours, back higher: one rise, not yet charging.
+        h.advance(7200.0);
+        h.feed(45);
+        assert!(!h.monitor.inferred_charging(ID));
+        feed_every_2_min(&mut h, &[46]);
+        assert!(h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn what_the_device_says_wins_over_a_climbing_level() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(5), [Level::Critical]);
+        for level in [6, 8, 10] {
+            h.advance(120.0);
+            let update = h.feed_device(&mouse(level).charge(Charge::NotCharging));
+            assert!(update.resolved.is_empty(), "{level}");
+        }
+        // The guess is there for the view, which lets the device's word win.
+        assert!(h.monitor.inferred_charging(ID));
+    }
+
+    #[test]
+    fn no_estimate_while_a_device_says_it_charges() {
+        let mut h = Harness::new();
+        for level in [50, 49, 48, 47] {
+            h.feed(level);
+            h.advance(60.0);
+        }
+        assert!(h.monitor.minutes_left(ID).is_some());
+        h.feed_device(&mouse(47).charge(Charge::Charging));
+        assert_eq!(h.monitor.minutes_left(ID), None);
+        h.advance(60.0);
+        h.feed_device(&mouse(46).charge(Charge::NotCharging));
+        assert!(h.monitor.minutes_left(ID).is_some());
     }
 
     #[test]

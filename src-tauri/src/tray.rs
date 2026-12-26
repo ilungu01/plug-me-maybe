@@ -21,7 +21,7 @@ use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
 
 use crate::backends::{Problem, SourceKind};
-use crate::model::{self, DeviceView, Level, Transport};
+use crate::model::{self, Charge, DeviceView, Level, Transport};
 use crate::service::{AppState, State};
 use crate::tray_icon_render::{self, IconCache, IconKey, IconMode, IconState};
 use crate::{commands, windows_ui};
@@ -190,20 +190,29 @@ fn device_line(view: &DeviceView) -> String {
     if !kinds.is_empty() {
         line.push_str(&format!(" ({kinds})"));
     }
-    match (view.device.coarse, view.effective) {
-        (Some(coarse), _) => line.push_str(&format!(" — {}", coarse.word())),
-        (None, Some(level)) => line.push_str(&format!(" — {level} %")),
-        (None, None) => {}
+    let level = match (view.device.coarse, view.effective) {
+        (Some(coarse), _) => Some(coarse.word().to_owned()),
+        (None, Some(level)) => Some(format!("{level} %")),
+        (None, None) => None,
+    };
+    let charge = match view.charge {
+        Some(Charge::Charging) => Some("charging"),
+        Some(Charge::Full) => Some("charged"),
+        Some(Charge::NotCharging) | None => None,
+    };
+    let reading: Vec<&str> = [level.as_deref(), charge].into_iter().flatten().collect();
+    if !reading.is_empty() {
+        line.push_str(&format!(" — {}", reading.join(", ")));
     }
     line
 }
 
-/// The low or critical device with the lowest battery; the first one on a tie, as in
-/// the island's summary.
+/// The low or critical device with the lowest battery that isn't charging; the first
+/// one on a tie, as in the island's summary.
 fn most_urgent(devices: &[DeviceView]) -> Option<&DeviceView> {
     devices
         .iter()
-        .filter(|v| matches!(v.level, Some(Level::Low | Level::Critical)))
+        .filter(|v| matches!(v.level, Some(Level::Low | Level::Critical)) && !v.charging())
         .min_by_key(|v| v.effective)
 }
 
@@ -259,7 +268,13 @@ fn icon_state(
     if has_read && devices.is_empty() && !sources.is_empty() && sources.iter().all(failed) {
         return IconState::Problem;
     }
-    let levels = || devices.iter().filter_map(|v| v.level);
+    // A charging device is taken care of: its level needs no warning.
+    let levels = || {
+        devices
+            .iter()
+            .filter(|v| !v.charging())
+            .filter_map(|v| v.level)
+    };
     if levels().any(|l| l == Level::Critical) {
         IconState::Critical
     } else if levels().any(|l| l == Level::Low) {
@@ -668,7 +683,7 @@ mod tests {
         model::sort_for_display(
             devices
                 .into_iter()
-                .map(|d| DeviceView::new(d.resolve_coarse(TH), TH, None))
+                .map(|d| DeviceView::new(d.resolve_coarse(TH), TH, None, false))
                 .collect(),
         )
     }
@@ -780,6 +795,39 @@ mod tests {
             state(vec![bt("Keys", None).coarse(Coarse::Low)]),
             IconState::Low
         );
+    }
+
+    #[test]
+    fn a_charging_device_needs_no_warning() {
+        let devices = views(vec![
+            bt("Mouse", Some(8)).charge(Charge::Charging),
+            bt("Keyboard", Some(15)),
+            bt("Trackpad", Some(100)).charge(Charge::Full),
+            bt("Pad", None)
+                .coarse(Coarse::High)
+                .charge(Charge::Charging),
+        ]);
+        let tray = read(&devices);
+        // The keyboard is the most urgent: the critical mouse is charging.
+        assert_eq!(tray.icon, IconState::Low);
+        assert_eq!(
+            tray.tooltip,
+            "Plug Me Maybe\n4 Bluetooth devices\nKeyboard 15 % — low"
+        );
+        assert_eq!(
+            tray.menu.lines,
+            [
+                "4 Bluetooth devices",
+                "Mouse — 8 %, charging",
+                "Keyboard — 15 %",
+                // "High" counts as 100 %: a tie, broken by name.
+                "Pad — High, charging",
+                "Trackpad — 100 %, charged",
+            ]
+        );
+        let only = views(vec![bt("Mouse", Some(8)).charge(Charge::Charging)]);
+        assert_eq!(read(&only).icon, IconState::Ok);
+        assert_eq!(read(&only).tooltip, "Plug Me Maybe\n1 Bluetooth device");
     }
 
     #[test]

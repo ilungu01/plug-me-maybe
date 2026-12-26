@@ -114,6 +114,7 @@ pub fn power_supply(folder: &Path, problems: &mut Vec<String>) -> Option<PowerSu
                     .map(|capacity| capacity.min(100) as u8),
                 level: attribute("capacity_level").filter(|level| !level.is_empty()),
                 model_name: attribute("model_name").filter(|name| !name.is_empty()),
+                status: attribute("status").filter(|status| !status.is_empty()),
             })
         })
 }
@@ -236,6 +237,7 @@ mod tests {
                 ("a/power_supply/3/online", b"1\n"),
                 ("a/power_supply/3/capacity", b"250\n"),
                 ("a/power_supply/3/model_name", b"  \n"),
+                ("a/power_supply/3/status", b"Full\n"),
                 ("b/power_supply/x/capacity_level", b"Low\n"),
                 ("b/power_supply/x/online", b"0\n"),
                 ("c/", b""),
@@ -250,6 +252,7 @@ mod tests {
                 capacity: Some(100),
                 level: None,
                 model_name: None,
+                status: Some("Full".into()),
             })
         );
         let b = power_supply(&sysfs.0.join("b"), &mut problems).unwrap();

@@ -1474,3 +1474,61 @@ button, ⌘W / Ctrl+W or the OS close it completely" in *The island stays as a p
     debug app in demo mode for 12 s, with an empty log.
 - **Still to VERIFY:** phase 8's list, unchanged, and the Windows and Linux columns of
   PERFORMANCE.md.
+
+## Charging status
+
+Asked after the plan: show when a connected device is charging. Branch
+`feature/add-charging-status`.
+
+- **What changed:**
+  - `model::Charge` (charging, full, not charging) is what a source says, on `Device::charge`
+    (`None` when it says nothing; not sent to the frontend). `DeviceView::charge` is what the
+    island and the tray show: `charging` or `full` as the device says, else `charging` when the
+    monitor infers it, else `null`.
+  - The monitor raises no alerts for a charging device, closes its critical card when charging
+    starts (before its level gets past the re-arm margin), and gives it no time left.
+  - The island: a green **Charging** or **Charged** tag in place of Low or Critical ("Charging ·
+    High" for a level given as a word), a green bar, the icon plain; the header names the lowest
+    device that isn't charging; the bar's spoken value is "45 %, charging". The tray: "— 45 %,
+    charging" or "— 100 %, charged" in the menu; the icon's dot and the tooltip's battery line
+    leave charging devices out.
+  - Sources: on Linux the kernel's `status` for every battery it reads (USB rows, the devices
+    behind a receiver, the kernel batteries of Bluetooth devices); on macOS the list of power
+    sources (`IOPSCopyPowerSourcesInfo`), matched by name; on Windows nothing, so the monitor's
+    guess.
+  - The demo: the headphones charge back from empty without saying so; the travel mouse starts
+    on its charger, says Charging, then Full for 30 s, drains to 5 % and charges again.
+- **The guess, for a device that says nothing** (a deviation from what was proposed: "the last
+  rise within 10 minutes"). It counts as charging after two rises in a row with no drop, more
+  than 2 % in all, while its last rise is recent: 10 minutes, or 1.5 times the time between its
+  last two rises when that is longer, up to 30 minutes. A rise after more than 30 minutes without
+  a reading starts a new climb.
+  - Two rises, not one: a level estimated from the voltage can recover a little at rest, and one
+    given in steps can flip between two of them. The HyperX mouse runs on AAA batteries and must
+    never show Charging.
+  - The longer hold: headsets that report through the hands-free profile give 10 % steps, about
+    every 10–20 minutes while charging; a fixed 10 minutes would make the tag come and go.
+  - The guess never says Charged: a level that stops at 100 % loses the tag after the hold.
+  - What a device says wins: "not charging" hides the tag even while its level climbs.
+- **macOS power sources:** the Mac's own battery (`Type` = `InternalBattery`), sources that are
+  parts of a device (`Part Identity`, such as AirPods' buds and case, whose charge isn't the
+  device's) and sources not present are skipped. A name counts only when one device and one
+  source have it. Only the name, `Is Charging`, `Is Charged` and `Power Source State` are read,
+  and nothing is logged. "AC Power" with neither flag says nothing.
+- **Colors:** the green is `#30d158`, the island's switch green: 10.39:1 on the island's black,
+  8.42:1 on `#1c1c1e`, and the bar 6.89:1 against its track (`#2c2c2e`). The tag says it in
+  words, so color is never the only cue.
+- **Alerts and snooze:** a snooze that ends while the device charges waits until it stops, then
+  alerts at whatever level it is at. A card closed when charging started isn't closed again
+  when the level passes the re-arm margin.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 360 tests passed (2 ignored), among them the macOS
+    power-source read on this Mac (names not printed); the Windows and Linux check scripts.
+  - The island page offscreen (as in phase 3: DOM state and computed styles, no pixels): rows
+    charging, charged, charging with a word and charging without a level have the right tag,
+    classes, spoken value and colors; the header skips the critical device that is charging; no
+    script errors or CSP violations. The helpers in Node.
+  - The debug app in demo mode for 15 s, with an empty log.
+- **Still to VERIFY:** on macOS, an Apple accessory on its cable (is it in the list, under the
+  name Bluetooth shows, and do its flags follow the cable?); on Linux, the kernel's status for a
+  Logitech device and a controller; on every OS, the guess with a real device on its charger.

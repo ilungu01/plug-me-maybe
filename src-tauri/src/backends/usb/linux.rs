@@ -263,6 +263,10 @@ mod tests {
             (format!("{MX}/report_descriptor"), MOUSE),
             (format!("{MX}/power_supply/hidpp_battery_0/online"), b"1\n"),
             (
+                format!("{MX}/power_supply/hidpp_battery_0/status"),
+                b"Charging\n",
+            ),
+            (
                 format!("{MX}/power_supply/hidpp_battery_0/capacity"),
                 b"85\n",
             ),
@@ -342,6 +346,7 @@ mod tests {
                 capacity: None,
                 level: Some("Unknown".into()),
                 model_name: Some("K400 Plus".into()),
+                status: None,
             })
         );
         assert_eq!(mx.usages, [HidUsage::new(0x01, 0x02)]);
@@ -352,6 +357,7 @@ mod tests {
                 capacity: Some(85),
                 level: None,
                 model_name: Some("MX Master 3".into()),
+                status: Some("Charging".into()),
             })
         );
         assert_eq!(m510.power, None);
@@ -378,6 +384,7 @@ mod tests {
         assert_eq!(ids, ["usb:046D:C52B@1-2", "usb:046D:C52B@1-2/2:4082"]);
         assert_eq!(rows[1].name, "Logitech MX Master 3");
         assert_eq!(rows[1].battery, Some(85));
+        assert_eq!(rows[1].charge, Some(crate::model::Charge::Charging));
     }
 
     #[test]

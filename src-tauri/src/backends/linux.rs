@@ -197,6 +197,7 @@ pub fn attach_kernel_batteries(devices: &mut [Device], batteries: &[KernelBatter
         let (level, coarse) = battery.power.level();
         device.battery = level;
         device.coarse = coarse;
+        device.charge = battery.power.charge();
     }
 }
 
@@ -791,6 +792,22 @@ mod tests {
                 ..PowerSupply::default()
             },
         }
+    }
+
+    #[test]
+    fn the_kernels_battery_brings_its_charge() {
+        let mut devices = vec![Device::new("AA:BB:CC:DD:EE:01", "Controller", None, SOURCE)];
+        let battery = KernelBattery {
+            address: "AA:BB:CC:DD:EE:01".into(),
+            power: PowerSupply {
+                capacity: Some(60),
+                status: Some("Charging".into()),
+                ..PowerSupply::default()
+            },
+        };
+        attach_kernel_batteries(&mut devices, &[battery]);
+        assert_eq!(devices[0].battery, Some(60));
+        assert_eq!(devices[0].charge, Some(crate::model::Charge::Charging));
     }
 
     #[test]

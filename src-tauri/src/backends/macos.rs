@@ -17,6 +17,10 @@
 //! The two are merged by Bluetooth address: IOKit's main level wins; the profiler's
 //! name (the one System Settings shows) and type win.
 //!
+//! Whether a device charges comes from macOS's list of power sources (what `pmset -g
+//! accps` prints), matched by name: accessories that report it, such as Apple's
+//! keyboards, mice and trackpads, are listed there.
+//!
 //! The profiler words the type in the user's language ("Clavier"), so it is looked up
 //! in CoreBluetooth's own table of type names in every language macOS has
 //! (`CBLocalizable.loctable`), which gives its key (`bt_type_keyboard`) and so its kind
@@ -33,7 +37,7 @@ use serde_json::Value;
 
 use super::kind::{HidUsage, kind_from_bt_type_key, kinds_from_hid_usages};
 use super::{ReadRequest, normalize_mac};
-use crate::model::{Device, Kind};
+use crate::model::{Charge, Device, Kind};
 
 pub const SOURCE_IOKIT: &str = "iokit";
 pub const SOURCE_PROFILER: &str = "system_profiler";
@@ -303,6 +307,45 @@ pub fn merge(
     devices
 }
 
+/// An accessory in macOS's list of power sources: its name and what it says about
+/// charging. The Mac's own battery isn't one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PowerSource {
+    pub name: String,
+    pub charge: Charge,
+}
+
+/// What a power source's description says about charging, from its `Is Charging`,
+/// `Is Charged` and `Power Source State` ("AC Power" or "Battery Power").
+pub fn power_source_charge(
+    is_charging: Option<bool>,
+    is_charged: Option<bool>,
+    state: Option<&str>,
+) -> Option<Charge> {
+    match (is_charging, is_charged, state) {
+        (Some(true), _, _) => Some(Charge::Charging),
+        (_, Some(true), Some("AC Power")) => Some(Charge::Full),
+        (Some(false), _, Some("AC Power" | "Battery Power")) | (None, _, Some("Battery Power")) => {
+            Some(Charge::NotCharging)
+        }
+        _ => None,
+    }
+}
+
+/// Gives a device the charge of the power source with its name. Only a name that one
+/// device and one power source have counts: two "Magic Mouse" can't be told apart.
+pub fn attach_power_sources(devices: &mut [Device], sources: &[PowerSource]) {
+    for source in sources {
+        if sources.iter().filter(|s| s.name == source.name).count() > 1 {
+            continue;
+        }
+        let mut named = devices.iter_mut().filter(|d| d.name == source.name);
+        if let (Some(device), None) = (named.next(), named.next()) {
+            device.charge = Some(source.charge);
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use native::MacBackend;
 
@@ -326,8 +369,8 @@ mod native {
     use core_foundation::string::CFString;
 
     use super::{
-        DeviceTypes, PROFILER_PROBLEM, ProfilerDevice, io_devices, merge, parse_system_profiler,
-        profiler_due,
+        DeviceTypes, PROFILER_PROBLEM, PowerSource, ProfilerDevice, attach_power_sources,
+        io_devices, merge, parse_system_profiler, power_source_charge, profiler_due,
     };
     use crate::backends::{Backend, ReadRequest, SourceRead, iokit, note_once};
 
@@ -404,11 +447,79 @@ mod native {
             if failed {
                 problems.push(PROFILER_PROBLEM.to_owned());
             }
-            SourceRead {
-                devices: merge(io_devices(&services, &hids), &profiler, device_types()),
-                problems,
-            }
+            let mut devices = merge(io_devices(&services, &hids), &profiler, device_types());
+            attach_power_sources(&mut devices, &power_sources());
+            SourceRead { devices, problems }
         }
+    }
+
+    /// The accessories in macOS's list of power sources, with what each says about
+    /// charging. Nothing is asked of the devices: macOS keeps the list. The Mac's own
+    /// battery is left out, and so are the parts of a device (AirPods' left, right and
+    /// case), whose charge isn't the device's.
+    fn power_sources() -> Vec<PowerSource> {
+        use std::collections::HashMap;
+
+        use core_foundation::array::CFArray;
+        use core_foundation::boolean::CFBoolean;
+        use io_kit_sys::ps::power_sources::{
+            IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription,
+        };
+
+        // SAFETY: the snapshot follows the Create rule; null when there is none.
+        let blob = unsafe { IOPSCopyPowerSourcesInfo() };
+        if blob.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: non-null, and ours to release.
+        let blob = unsafe { CFType::wrap_under_create_rule(blob) };
+        // SAFETY: the list follows the Create rule; null when there is none.
+        let list = unsafe { IOPSCopyPowerSourcesList(blob.as_CFTypeRef()) };
+        if list.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: non-null, and ours to release.
+        let list: CFArray = unsafe { CFArray::wrap_under_create_rule(list) };
+        list.iter()
+            .filter_map(|source| {
+                // SAFETY: both come from the snapshot, which outlives this; the
+                // description follows the Get rule and `cf` retains it.
+                let description =
+                    unsafe { IOPSGetPowerSourceDescription(blob.as_CFTypeRef(), *source) };
+                let description = cf::<CFDictionary>(description.cast())?;
+                let (keys, values) = description.get_keys_and_values();
+                let fields: HashMap<String, *const c_void> = keys
+                    .into_iter()
+                    .zip(values)
+                    .filter_map(|(key, value)| Some((cf::<CFString>(key)?.to_string(), value)))
+                    .collect();
+                let text = |key: &str| {
+                    fields
+                        .get(key)
+                        .and_then(|&value| cf::<CFString>(value))
+                        .map(|text| text.to_string())
+                };
+                let flag = |key: &str| {
+                    fields
+                        .get(key)
+                        .and_then(|&value| cf::<CFBoolean>(value))
+                        .map(bool::from)
+                };
+                if text("Type").as_deref() == Some("InternalBattery")
+                    || fields.contains_key("Part Identity")
+                    || flag("Is Present") == Some(false)
+                {
+                    return None;
+                }
+                let name = text("Name").filter(|name| !name.trim().is_empty())?;
+                let charge = power_source_charge(
+                    flag("Is Charging"),
+                    flag("Is Charged"),
+                    text("Power Source State").as_deref(),
+                )?;
+                Some(PowerSource { name, charge })
+            })
+            .collect()
     }
 
     /// The device type names, read once per run.
@@ -532,12 +643,86 @@ mod native {
             assert_eq!(types.kind("Clavier"), Some(Kind::Keyboard));
             assert_eq!(types.kind("Magic Trackpad"), Some(Kind::Touchpad));
         }
+
+        #[test]
+        fn the_power_sources_read_without_asking_any_device() {
+            // macOS's own list; the names aren't printed.
+            for source in power_sources() {
+                assert!(!source.name.trim().is_empty());
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_power_source_says_whether_it_charges() {
+        let ac = Some("AC Power");
+        let battery = Some("Battery Power");
+        assert_eq!(
+            power_source_charge(Some(true), None, ac),
+            Some(Charge::Charging)
+        );
+        assert_eq!(
+            power_source_charge(Some(true), None, None),
+            Some(Charge::Charging)
+        );
+        assert_eq!(
+            power_source_charge(Some(false), Some(true), ac),
+            Some(Charge::Full)
+        );
+        assert_eq!(
+            power_source_charge(Some(false), Some(false), ac),
+            Some(Charge::NotCharging)
+        );
+        assert_eq!(
+            power_source_charge(Some(false), None, battery),
+            Some(Charge::NotCharging)
+        );
+        assert_eq!(
+            power_source_charge(None, None, battery),
+            Some(Charge::NotCharging)
+        );
+        // On power, but nothing said about charging: no telling.
+        assert_eq!(power_source_charge(None, None, ac), None);
+        assert_eq!(power_source_charge(None, None, None), None);
+    }
+
+    #[test]
+    fn a_power_source_gives_its_charge_to_the_one_device_with_its_name() {
+        let source = |name: &str, charge| PowerSource {
+            name: name.into(),
+            charge,
+        };
+        let mut devices = vec![
+            Device::new(
+                "AA:BB:CC:DD:EE:01",
+                "Magic Keyboard",
+                Some(80),
+                SOURCE_IOKIT,
+            ),
+            Device::new("AA:BB:CC:DD:EE:02", "Magic Mouse", Some(50), SOURCE_IOKIT),
+            Device::new("AA:BB:CC:DD:EE:03", "Magic Mouse", Some(40), SOURCE_IOKIT),
+            Device::new("AA:BB:CC:DD:EE:04", "Trackpad", Some(30), SOURCE_IOKIT),
+        ];
+        attach_power_sources(
+            &mut devices,
+            &[
+                source("Magic Keyboard", Charge::Charging),
+                // Two devices with this name: neither gets it.
+                source("Magic Mouse", Charge::Full),
+                // Two sources with this name: no telling which is which.
+                source("Trackpad", Charge::Charging),
+                source("Trackpad", Charge::NotCharging),
+                source("Somebody's Headphones", Charge::Charging),
+            ],
+        );
+        let charges: Vec<_> = devices.iter().map(|d| d.charge).collect();
+        assert_eq!(charges, [Some(Charge::Charging), None, None, None]);
+    }
 
     fn io(product: Option<&str>, battery: Option<i64>, address: Option<&str>) -> IoService {
         IoService {

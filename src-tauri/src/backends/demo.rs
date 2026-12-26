@@ -6,9 +6,13 @@
 //! level, USB devices, and a receiver with two devices behind it, one of which
 //! reports its level only as a word. The webcam drops out for one tick every
 //! [`WEBCAM_EVERY`] ticks, so the list's add/remove path gets used.
+//!
+//! Two of them charge: the headphones without saying so, so the monitor infers it
+//! from their rising level ([`HEADPHONES`]), and the travel mouse saying when it
+//! charges and when it's full ([`TRAVEL_MOUSE`]).
 
 use super::{Backend, ReadRequest, SourceRead};
-use crate::model::{Coarse, Device, Kind};
+use crate::model::{Charge, Coarse, Device, Kind};
 use crate::monitor::{Clock, SystemClock};
 
 /// One drain step every this many seconds.
@@ -25,6 +29,22 @@ const RECEIVER: &str = "usb:DE00:0003@1-3";
 
 /// `(start level, drain per tick)`.
 type Drain = (f64, f64);
+
+/// The headphones: plugged in when empty, they charge back to 100 without saying so.
+const HEADPHONES: Cycle = Cycle {
+    floor: 0.0,
+    charge: 4.0,
+    full_ticks: 0.0,
+    drain: 1.5,
+};
+/// The travel mouse starts on its charger, says it's charging, then full for 30 s,
+/// drains down to 5 % (its alerts on the way), and charges again.
+const TRAVEL_MOUSE: Cycle = Cycle {
+    floor: 5.0,
+    charge: 3.0,
+    full_ticks: 10.0,
+    drain: 0.5,
+};
 
 pub struct DemoBackend {
     clock: Box<dyn Clock>,
@@ -46,15 +66,13 @@ impl DemoBackend {
 
     fn devices_at(&self, ticks: u64) -> Vec<Device> {
         let level = |drain: Drain| level_at(drain, ticks as f64);
+        let (headphones, _) = HEADPHONES.at(HEADPHONES.offset(34.0, false), ticks as f64);
+        let (travel_mouse, travel_charge) =
+            TRAVEL_MOUSE.at(TRAVEL_MOUSE.offset(46.0, true), ticks as f64);
         let mut devices = vec![
-            // The first four keep the ids and levels the alert tests rely on.
-            Device::new(
-                "00:DE:00:00:00:01",
-                "Headphones",
-                Some(level((34.0, 1.5))),
-                SOURCE,
-            )
-            .kind(Kind::Headphones),
+            // The first four keep the ids and starting levels the alert checks rely on.
+            Device::new("00:DE:00:00:00:01", "Headphones", Some(headphones), SOURCE)
+                .kind(Kind::Headphones),
             Device::new(
                 "00:DE:00:00:00:02",
                 "Mouse",
@@ -88,12 +106,13 @@ impl DemoBackend {
             Device::new(
                 "usb:DE00:0003@1-3/1:4082",
                 "Travel Mouse",
-                Some(level((46.0, 0.5))),
+                Some(travel_mouse),
                 SOURCE,
             )
             .usb()
             .kind(Kind::Mouse)
-            .parent(RECEIVER),
+            .parent(RECEIVER)
+            .charge(travel_charge),
             Device::new(
                 "usb:DE00:0003@1-3/2:4075",
                 "Wireless Keyboard",
@@ -143,6 +162,52 @@ fn level_at((start, rate): Drain, ticks: f64) -> u8 {
         }
     };
     level.round().clamp(0.0, 100.0) as u8
+}
+
+/// A battery that is plugged in at `floor`, charges to 100, stays full for
+/// `full_ticks`, then is unplugged and drains back to `floor`, over and over.
+#[derive(Debug, Clone, Copy)]
+struct Cycle {
+    floor: f64,
+    /// Percent gained per tick while it charges.
+    charge: f64,
+    full_ticks: f64,
+    /// Percent lost per tick while it drains.
+    drain: f64,
+}
+
+impl Cycle {
+    fn charge_ticks(self) -> f64 {
+        (100.0 - self.floor) / self.charge
+    }
+
+    fn period(self) -> f64 {
+        self.charge_ticks() + self.full_ticks + (100.0 - self.floor) / self.drain
+    }
+
+    /// How many ticks into the cycle it is at `level`, charging or draining.
+    fn offset(self, level: f64, charging: bool) -> f64 {
+        if charging {
+            (level - self.floor) / self.charge
+        } else {
+            self.charge_ticks() + self.full_ticks + (100.0 - level) / self.drain
+        }
+    }
+
+    /// The level and charge `ticks` after starting `offset` ticks into the cycle.
+    fn at(self, offset: f64, ticks: f64) -> (u8, Charge) {
+        let into = (offset + ticks) % self.period();
+        let charged = self.charge_ticks();
+        let (level, charge) = if into < charged {
+            (self.floor + self.charge * into, Charge::Charging)
+        } else if into < charged + self.full_ticks {
+            (100.0, Charge::Full)
+        } else {
+            let drained = self.drain * (into - charged - self.full_ticks);
+            (100.0 - drained, Charge::NotCharging)
+        };
+        (level.round().clamp(0.0, 100.0) as u8, charge)
+    }
 }
 
 /// Full → High → Normal → Low → Critical, then Full again: the word-only battery
@@ -263,6 +328,60 @@ mod tests {
         assert_eq!(level_at((18.0, 1.0), 19.0), 99);
         assert_eq!(level_at((18.0, 1.0), 118.0), 0);
         assert_eq!(level_at((18.0, 1.0), 119.0), 99);
+    }
+
+    #[test]
+    fn the_headphones_charge_back_slowly_without_saying_so() {
+        let (demo, _) = backend();
+        let headphones = |ticks| {
+            let devices = demo.devices_at(ticks);
+            (devices[0].battery, devices[0].charge)
+        };
+        // 34 % draining 1.5 a tick: empty after 22.7 ticks, then 4 a tick back up.
+        assert_eq!(headphones(22), (Some(1), None));
+        assert_eq!(headphones(24), (Some(5), None));
+        assert_eq!(headphones(25), (Some(9), None));
+        assert_eq!(headphones(47), (Some(97), None));
+        assert_eq!(headphones(49), (Some(98), None));
+    }
+
+    #[test]
+    fn the_travel_mouse_says_when_it_charges_and_when_its_full() {
+        let (demo, _) = backend();
+        let mouse = |ticks| {
+            let devices = demo.devices_at(ticks);
+            let mouse = devices.iter().find(|d| d.name == "Travel Mouse").unwrap();
+            (mouse.battery, mouse.charge)
+        };
+        assert_eq!(mouse(0), (Some(46), Some(Charge::Charging)));
+        assert_eq!(mouse(10), (Some(76), Some(Charge::Charging)));
+        // Full from tick 18 to 28 (the ticks on the edges could go either way).
+        assert_eq!(mouse(19), (Some(100), Some(Charge::Full)));
+        assert_eq!(mouse(27), (Some(100), Some(Charge::Full)));
+        assert_eq!(mouse(30), (Some(99), Some(Charge::NotCharging)));
+        // Down to 5 % 190 ticks later, at tick 218, then on the charger again.
+        assert_eq!(mouse(216), (Some(6), Some(Charge::NotCharging)));
+        assert_eq!(mouse(219), (Some(8), Some(Charge::Charging)));
+        assert_eq!(mouse(221), (Some(14), Some(Charge::Charging)));
+    }
+
+    #[test]
+    fn a_cycle_runs_charge_full_drain_and_over_again() {
+        let cycle = Cycle {
+            floor: 0.0,
+            charge: 10.0,
+            full_ticks: 2.0,
+            drain: 5.0,
+        };
+        assert_eq!(cycle.period(), 32.0);
+        assert_eq!(cycle.at(0.0, 0.0), (0, Charge::Charging));
+        assert_eq!(cycle.at(0.0, 5.0), (50, Charge::Charging));
+        assert_eq!(cycle.at(0.0, 10.0), (100, Charge::Full));
+        assert_eq!(cycle.at(0.0, 12.0), (100, Charge::NotCharging));
+        assert_eq!(cycle.at(0.0, 22.0), (50, Charge::NotCharging));
+        assert_eq!(cycle.at(0.0, 32.0), (0, Charge::Charging));
+        assert_eq!(cycle.offset(50.0, true), 5.0);
+        assert_eq!(cycle.offset(50.0, false), 22.0);
     }
 
     #[test]

@@ -34,8 +34,9 @@ Options: `--demo`, `--interval <secs>` (poll interval override, 1–3600) and `-
 
 The app lives in the tray (the menu bar on macOS); no window opens when it starts. Its icon is a
 plug. A dot on it means a battery is low (amber on Windows and Linux), a red dot (an exclamation
-mark on macOS) that one is critical, and a faded plug that no device could be read at all. Hover it
-to see how many devices are connected, and which battery is low if one is.
+mark on macOS) that one is critical, and a faded plug that no device could be read at all. A device
+that is charging doesn't count. Hover it to see how many devices are connected, and which battery
+is low if one is.
 
 **The island.** Click the icon (or choose **Open Plug Me Maybe** from its menu) and a black panel
 grows out of the top centre of the screen, out of the notch on a Mac that has one. It lists your
@@ -45,6 +46,8 @@ USB devices, then your Bluetooth devices, each with:
 - what it is: "mouse", "keyboard", "headphones", "game controller"… A wireless receiver says what
   it can carry ("mouse or keyboard"), and the devices behind it are listed under it;
 - its battery level, when the device reports one, and an estimate of the time left while it drains.
+  While it charges, a green **Charging** tag (**Charged** once it is full and still on power) takes
+  the place of the low or critical warning ([how the app knows](#charging)).
 
 The lowest battery comes first in each section, and the header names the device that needs
 charging. Click elsewhere or press **Esc** and the island shrinks into a small pill that stays at
@@ -68,7 +71,8 @@ login** and **Quit**.
 **Alerts.** When a device gets low you get one system notification; when it gets critical you also
 get a small card in the corner of the screen (top-right on macOS, bottom-right elsewhere) with
 **Remind me in 30 min** and **Dismiss**. The card never takes keyboard focus and closes itself once
-the device is charging. Both can be turned off in Settings. Under `cargo run` on macOS,
+the device is charging, and a device raises no alerts while it charges. Both can be turned off in
+Settings. Under `cargo run` on macOS,
 notifications appear as coming from Terminal; a bundled app shows its own name. Connecting or
 disconnecting a device never notifies you.
 
@@ -202,6 +206,21 @@ Two sources, merged by Bluetooth address. Neither needs a permission prompt.
 Devices are named as System Settings → Bluetooth shows them. If the Bluetooth menu in the menu bar
 shows no battery % for a device, the app can't show one either. That's common for keyboards and
 mice that don't report their level over Bluetooth.
+
+### Charging
+
+A device shows **Charging** when it says so, or, when it says nothing, when its level keeps rising:
+
+- **Linux:** the kernel's status for each battery it reads (the devices behind a Logitech receiver,
+  USB headsets and controllers, and the Bluetooth devices whose level comes from the kernel).
+- **macOS:** macOS's list of power sources (what `pmset -g accps` prints), which has the
+  accessories that report charging, such as Apple's keyboards, mice and trackpads. It is matched by
+  name, so two devices with the same name get nothing from it.
+- **Otherwise** (most Bluetooth devices, and every device on Windows): the level has risen at two
+  checks in a row with no drop, by more than 2 % in all. That's about 4 minutes after it starts
+  rising at the default 2-minute interval, longer for a device that reports its level in 10 %
+  steps. The tag goes when the level drops, or once it has stopped rising for a while: 10 minutes,
+  or up to 30 for a level that rises slowly.
 
 ## License
 
