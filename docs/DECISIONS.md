@@ -1532,3 +1532,37 @@ Asked after the plan: show when a connected device is charging. Branch
 - **Still to VERIFY:** on macOS, an Apple accessory on its cable (is it in the list, under the
   name Bluetooth shows, and do its flags follow the cable?); on Linux, the kernel's status for a
   Logitech device and a controller; on every OS, the guess with a real device on its charger.
+
+## Settings explained, and the rows' spacing
+
+Asked after the charging status: say what Settings are for and what the alerts do, and fix the
+last device row, which looked cut off at the bottom. Branch `feature/update-settings-tab`.
+
+- **Settings:** an intro under the title (what the app watches, "Choose when and how", saved as
+  you go), the settings in three titled groups (*When to warn*: the two levels; *How to warn*:
+  notifications and the popup; *Devices*: the interval and built-in devices), a help line under
+  each, and two notes: a warning comes once and again only after the battery is charged above its
+  level, never while charging; *Pause alerts for 1 h* is in the plug icon's menu. "On-screen popup
+  when a battery is critical" became "On-screen popup", its help line saying when.
+  - Each help line is inside its control's label, so a click on it still works the control, but
+    `aria-hidden`, so the control's name stays short; `aria-describedby` makes it the control's
+    description (a description may point at hidden text).
+  - The texts follow the code: one notification per level, the card for critical only, re-armed
+    5 points above the level (said as "charged above its level"), no alerts while charging, and
+    opening the island reads at once.
+  - Measured offscreen: the page is 749 px tall in the island (was 413), which fits this Mac's
+    1,200 px tall screen; on a shorter screen it scrolls.
+- **The rows** (measured offscreen, as layout numbers): a row ending in a bar had 9 px below the
+  bar but about 13 px above the name's capitals, and the icon of a row without a level sat 5.5 px
+  from its top and 4.5 px from its bottom. Rows without a level sort last, so the last row of a
+  section usually showed the smaller gap against the card's rounded bottom. The island itself was
+  sized right: its height equals the content's, and nothing scrolled.
+  - Now every row has 10 px of padding (was 9) around an 18 px name line, set in px so the icon
+    and the receiver's lines line up in every engine; the icon is centred on that line (6 px from
+    the top and bottom of a row without a level); a bar or a detail line keeps 3 or 2 px more
+    below it, so it ends about 13 px from the bottom, as the name starts about 14 px from the top.
+  - The receiver's connector lines are worked out from the same padding (`--row-pad`,
+    `--name-mid`) instead of fixed numbers.
+  - The tag and the % are on the name's baseline with `line-height: 1`: on the 18 px line the
+    smaller tag sat half a pixel low and made rows with a tag a pixel taller.
+  - Rows are 2 to 5 px taller: the demo list grew from 572 to 608 px.

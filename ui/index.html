@@ -138,7 +138,13 @@
                 </section>
               </div>
 
-              <section id="settings-view" class="view" aria-labelledby="settings-title" hidden>
+              <section
+                id="settings-view"
+                class="view"
+                aria-labelledby="settings-title"
+                aria-describedby="settings-intro"
+                hidden
+              >
                 <div class="view-bar">
                   <button id="back" type="button" class="back-button">
                     <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-back" /></svg>
@@ -146,44 +152,149 @@
                   </button>
                   <h2 id="settings-title" class="view-title">Settings</h2>
                 </div>
+                <p id="settings-intro" class="intro">
+                  Plug Me Maybe watches the batteries of your connected devices and warns you before
+                  one runs out. Choose when and how. Changes are saved as you make them.
+                </p>
+                <!-- Each help line is inside its control's label, so a click on it still
+                     works the control, but hidden from the label's name: the control reads
+                     it as its description instead. -->
                 <form id="settings" class="settings-form" novalidate>
-                  <div class="group">
-                    <label class="field">
-                      <span class="field-label">Low battery warning at</span>
-                      <span class="field-input">
-                        <input name="lowThreshold" type="number" inputmode="numeric" min="2" max="95" step="1" required />
-                        <span class="unit">%</span>
-                      </span>
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Critical warning at</span>
-                      <span class="field-input">
-                        <input name="criticalThreshold" type="number" inputmode="numeric" min="1" max="94" step="1" required />
-                        <span class="unit">%</span>
-                      </span>
-                    </label>
-                    <label class="field">
-                      <span class="field-label">Check every</span>
-                      <span class="field-input">
-                        <input name="intervalSecs" type="number" inputmode="numeric" min="30" max="900" step="10" required />
-                        <span class="unit">s</span>
-                      </span>
-                    </label>
-                  </div>
-                  <div class="group">
-                    <label class="toggle">
-                      <span>System notifications</span>
-                      <input name="notifications" type="checkbox" role="switch" class="switch" />
-                    </label>
-                    <label class="toggle">
-                      <span>On-screen popup when a battery is critical</span>
-                      <input name="popup" type="checkbox" role="switch" class="switch" />
-                    </label>
-                    <label class="toggle">
-                      <span>Show built-in devices</span>
-                      <input name="showBuiltIn" type="checkbox" role="switch" class="switch" />
-                    </label>
-                  </div>
+                  <section class="settings-section" aria-labelledby="warn-when-title">
+                    <h3 id="warn-when-title" class="section-title">When to warn</h3>
+                    <div class="group">
+                      <label class="field">
+                        <span class="field-text">
+                          <span class="field-label">Low battery warning at</span>
+                          <span id="low-help" class="help" aria-hidden="true">
+                            A notification when a battery drops to this level.
+                          </span>
+                        </span>
+                        <span class="field-input">
+                          <input
+                            name="lowThreshold"
+                            type="number"
+                            inputmode="numeric"
+                            min="2"
+                            max="95"
+                            step="1"
+                            required
+                            aria-describedby="low-help"
+                          />
+                          <span class="unit">%</span>
+                        </span>
+                      </label>
+                      <label class="field">
+                        <span class="field-text">
+                          <span class="field-label">Critical warning at</span>
+                          <span id="critical-help" class="help" aria-hidden="true">
+                            Another notification, and a card on screen.
+                          </span>
+                        </span>
+                        <span class="field-input">
+                          <input
+                            name="criticalThreshold"
+                            type="number"
+                            inputmode="numeric"
+                            min="1"
+                            max="94"
+                            step="1"
+                            required
+                            aria-describedby="critical-help"
+                          />
+                          <span class="unit">%</span>
+                        </span>
+                      </label>
+                    </div>
+                    <p class="note">
+                      Each warning comes once, and again only after the battery has been charged
+                      above its level. Charging devices never warn.
+                    </p>
+                  </section>
+
+                  <section class="settings-section" aria-labelledby="warn-how-title">
+                    <h3 id="warn-how-title" class="section-title">How to warn</h3>
+                    <div class="group">
+                      <label class="toggle">
+                        <span class="field-text">
+                          <span class="field-label">System notifications</span>
+                          <span id="notifications-help" class="help" aria-hidden="true">
+                            Each warning as a notification from your system.
+                          </span>
+                        </span>
+                        <input
+                          name="notifications"
+                          type="checkbox"
+                          role="switch"
+                          class="switch"
+                          aria-describedby="notifications-help"
+                        />
+                      </label>
+                      <label class="toggle">
+                        <span class="field-text">
+                          <span class="field-label">On-screen popup</span>
+                          <span id="popup-help" class="help" aria-hidden="true">
+                            For a critical battery: a card in the corner of the screen, until you
+                            dismiss it or charge the device.
+                          </span>
+                        </span>
+                        <input
+                          name="popup"
+                          type="checkbox"
+                          role="switch"
+                          class="switch"
+                          aria-describedby="popup-help"
+                        />
+                      </label>
+                    </div>
+                    <p class="note">
+                      To silence every warning for an hour, choose Pause alerts for 1 h in the plug
+                      icon’s menu.
+                    </p>
+                  </section>
+
+                  <section class="settings-section" aria-labelledby="devices-title">
+                    <h3 id="devices-title" class="section-title">Devices</h3>
+                    <div class="group">
+                      <label class="field">
+                        <span class="field-text">
+                          <span class="field-label">Check every</span>
+                          <span id="interval-help" class="help" aria-hidden="true">
+                            How often levels are read. Opening this panel reads them at once.
+                          </span>
+                        </span>
+                        <span class="field-input">
+                          <input
+                            name="intervalSecs"
+                            type="number"
+                            inputmode="numeric"
+                            min="30"
+                            max="900"
+                            step="10"
+                            required
+                            aria-describedby="interval-help"
+                          />
+                          <span class="unit">s</span>
+                        </span>
+                      </label>
+                      <label class="toggle">
+                        <span class="field-text">
+                          <span class="field-label">Show built-in devices</span>
+                          <span id="built-in-help" class="help" aria-hidden="true">
+                            Your computer’s own USB parts, such as its camera or fingerprint reader.
+                          </span>
+                        </span>
+                        <input
+                          name="showBuiltIn"
+                          type="checkbox"
+                          role="switch"
+                          class="switch"
+                          aria-describedby="built-in-help"
+                        />
+                      </label>
+                    </div>
+                  </section>
+
                   <p id="settings-error" class="form-error" role="alert" hidden></p>
                   <p id="settings-saved" class="saved" aria-live="polite"></p>
                 </form>

@@ -59,10 +59,10 @@ closing it leaves the app in the tray. Without a tray at all, the window is the 
 quits.
 
 **Settings.** Click a device, or the gear button, to open them in the island: when to warn (low
-and critical levels), how often to check, system notifications, the on-screen popup, and **Show
-built-in devices** (off by default: the laptop's own camera, keyboard or fingerprint reader stay
-hidden). Changes are saved as you make them, as JSON in the OS config folder
-(`com.plugmemaybe.app/settings.json`).
+and critical levels), how to warn (system notifications, the on-screen popup), how often to check,
+and **Show built-in devices** (off by default: the laptop's own camera, keyboard or fingerprint
+reader stay hidden). Each setting has a line explaining it. Changes are saved as you make them, as
+JSON in the OS config folder (`com.plugmemaybe.app/settings.json`).
 
 **The tray menu** (right-click the icon; on Linux any click) lists the devices and any problem
 reading them, then **Open Plug Me Maybe**, **Refresh now**, **Pause alerts for 1 h**, **Start at

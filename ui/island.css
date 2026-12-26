@@ -336,6 +336,7 @@ html,
 .section-title {
   margin: 0 6px 6px;
   font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
@@ -367,6 +368,12 @@ html,
 /* ---- devices ---- */
 
 .devices {
+  /* The rows' rhythm: --row-pad above the name's 18 px line and below a row's last
+     line, and the icon centred on the name's line. A bar or a detail line ending a
+     row keeps a little more room below it, about as much as the name's capitals have
+     above them, so the last row's bottom matches the first row's top. */
+  --row-pad: 10px;
+  --name-mid: calc(var(--row-pad) + 9px);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -402,7 +409,7 @@ html,
   width: 26px;
   height: 26px;
   /* Centred on the name's line. */
-  margin-top: 5.5px;
+  margin-top: calc(var(--name-mid) - 13px);
   border-radius: 7px;
   background: var(--control);
 }
@@ -425,7 +432,7 @@ html,
 .device-main {
   flex: 1;
   min-width: 0;
-  padding: 9px 14px 9px 0;
+  padding: var(--row-pad) 14px var(--row-pad) 0;
 }
 
 /* A separator above every row but the first, from the text onwards. A shadow, not a
@@ -438,6 +445,8 @@ html,
   display: flex;
   align-items: baseline;
   gap: 8px;
+  /* Fixed, so the icon and the receiver's lines line up in every engine. */
+  line-height: 18px;
 }
 
 .label {
@@ -463,6 +472,9 @@ html,
   align-items: baseline;
   gap: 6px;
   white-space: nowrap;
+  /* On the name's baseline, but not taller than its line: the smaller tag would
+     otherwise sit half a pixel low and make the row a pixel taller. */
+  line-height: 1;
 }
 
 .tag {
@@ -478,6 +490,7 @@ html,
 .bar {
   height: 4px;
   margin-top: 6px;
+  margin-bottom: 3px;
   border-radius: 2px;
   background: var(--track);
   overflow: hidden;
@@ -492,13 +505,14 @@ html,
 }
 
 .detail {
-  margin: 4px 0 0;
+  margin: 4px 0 2px;
   font-size: 12px;
   color: var(--muted);
 }
 
 /* Devices behind a receiver: indented, with a line from the receiver's icon down to
-   each of their icons. The line runs at the receiver's icon centre (12 + 26 / 2 px). */
+   each of their icons. The line runs down the receiver's icon centre (12 + 26 / 2 px
+   from the left); each icon's middle is --name-mid down its row. */
 .device.child {
   padding-left: 40px;
 }
@@ -512,25 +526,24 @@ html,
   border-left: 1.5px solid var(--connector);
 }
 
-/* From below the receiver's icon to the bottom of its row. */
+/* From 2.5 px below the receiver's icon to the bottom of its row. */
 .device.parent::after {
-  top: 34px;
+  top: calc(var(--name-mid) + 15.5px);
   bottom: 0;
 }
 
-/* An elbow from the top of the row into the device's icon, whose middle is 18.5 px
-   down. */
+/* An elbow from the top of the row into the device's icon. */
 .device.child::before {
   top: 0;
   width: 11px;
-  height: 19.25px;
+  height: calc(var(--name-mid) + 0.75px);
   border-bottom: 1.5px solid var(--connector);
   border-bottom-left-radius: 6px;
 }
 
 /* On down to the next device behind the same receiver. */
 .device.child.more::after {
-  top: 18.5px;
+  top: var(--name-mid);
   bottom: 0;
 }
 
@@ -568,9 +581,17 @@ html,
   font-size: 13.5px;
 }
 
+/* What Settings are for, under its title. */
+.intro {
+  margin: 0 6px 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
 .settings-form {
   display: grid;
-  gap: 12px;
+  gap: 16px;
 }
 
 .group {
@@ -589,7 +610,27 @@ html,
   justify-content: space-between;
   gap: 12px;
   min-height: 44px;
-  padding: 6px 12px 6px 14px;
+  padding: 9px 12px 9px 14px;
+}
+
+/* A control's name, with its help line under it. */
+.field-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.help,
+.note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+/* How a group's settings behave, under it. */
+.note {
+  margin: 6px 6px 0;
 }
 
 .field-input {

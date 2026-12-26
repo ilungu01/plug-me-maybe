@@ -36,7 +36,15 @@ Terminal in System Settings → Notifications.
       critical, and says "demo mode".
 - [ ] Click elsewhere, or press Esc: it shrinks into the pill, which stays at the top of the
       screen. Clicking the pill, or the tray icon, opens it again.
+- [ ] In each section the last row has as much room below its bar, words or icon as the first row
+      has above its name and icon, and nothing is cut off at the bottom of the island. The lines
+      from the receiver meet the middle of its devices' icons.
 - [ ] Clicking a device, or the gear button, opens Settings; *Devices* goes back.
+- [ ] Settings starts with a line saying what it is for, its settings are in three groups (*When to
+      warn*, *How to warn*, *Devices*), each with a short explanation under it, and two notes say
+      how warnings repeat and where *Pause alerts for 1 h* is. Clicking an explanation works its
+      setting. With VoiceOver (or Narrator, or Orca), each setting reads its explanation after its
+      name.
 - [ ] Changing *Low battery warning at* to 40 % recolors the devices right away.
 - [ ] Setting *Critical* at or above *Low* shows an inline error and saves nothing.
 - [ ] Settings survive a restart.
