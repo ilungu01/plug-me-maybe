@@ -1,33 +1,45 @@
 # Manual test checklist
 
-Automated tests (`cargo test`) cover the alert rules, the estimator, settings, parsers, the tray
-model and the card layout. This list covers what needs eyes and hands. Run it with
-`cargo run -- --demo`. Demo time runs 60× faster: 30 min of snooze is 30 s, and 1 h of pause is
-1 min.
+Automated tests (`cargo test`) cover the alert rules, the estimator, settings, the parsers and
+kind tables of every source, the island's state machine and geometry, the tray model and the card
+layout. This list covers what needs eyes and hands. Run it with `cargo run -- --demo`, except the
+sections marked "without `--demo`", which need real devices. Demo time runs 60× faster: 30 min of
+snooze is 30 s, and 1 h of pause is 1 min.
 
 **macOS and `cargo run`:** notifications come from **Terminal**, not from Plug Me Maybe. Only a
 bundled `.app` has its own notification identity. If none appear, allow notifications for
 Terminal in System Settings → Notifications.
 
 ## Tray
-- [ ] A battery icon appears in the tray (the menu bar on macOS) and there is no Dock icon.
-- [ ] Within seconds it turns amber, then red, following the lowest demo device.
-- [ ] Hovering shows every device with its %.
-- [ ] Right-click opens the menu: device lines, *Open window*, *Refresh now*,
-      *Pause alerts for 1 h*, *Quit*.
+- [ ] A plug icon appears in the tray (the menu bar on macOS) and there is no Dock icon. On macOS
+      it follows the menu bar's light or dark look.
+- [ ] Within seconds a dot appears on it (amber on Windows and Linux), then a red dot (an
+      exclamation mark on macOS), following the lowest demo device.
+- [ ] Hovering shows "Plug Me Maybe", the device counts ("5 USB · 5 Bluetooth devices"; the demo
+      webcam comes and goes) and, once one is low, the lowest device with its %.
+- [ ] Right-click (on Linux, any click) opens the menu: the counts, a line per device (the devices
+      behind the demo receiver indented with "↳"), *Open Plug Me Maybe*, *Refresh now*,
+      *Pause alerts for 1 h*, *Start at login* and *Quit*.
 - [ ] The menu **stays open** while levels change, and its numbers update live.
 - [ ] *Pause alerts for 1 h* gets a checkmark, and the tooltip says "Alerts paused". Clicking it
       again resumes.
 
-## Main window
-- [ ] Left-click on the icon (or *Open window*) opens the window. A second click brings the same
-      window to the front.
-- [ ] Devices are listed lowest first. Each has a colored bar and %, and the earbuds show
-      "Left · Right · Case" plus "≈ N min left" once an estimate exists.
+## The island
+- [ ] Left-click on the icon (or *Open Plug Me Maybe*) opens the island: it grows out of the top
+      centre of the screen (out of the notch on a Mac that has one). Another click on the icon
+      shrinks it into its pill.
+- [ ] Devices are listed in a USB section, then a Bluetooth one, lowest first in each. Each row has
+      its kind's icon, its name, its kind and its %; the earbuds show "Left · Right · Case" plus
+      "≈ N min left" once an estimate exists. The demo receiver's two devices are indented under
+      it.
+- [ ] The header says how many devices there are, names the lowest one once it is low or
+      critical, and says "demo mode".
+- [ ] Click elsewhere, or press Esc: it shrinks into the pill, which stays at the top of the
+      screen. Clicking the pill, or the tray icon, opens it again.
+- [ ] Clicking a device, or the gear button, opens Settings; *Devices* goes back.
 - [ ] Changing *Low battery warning at* to 40 % recolors the devices right away.
 - [ ] Setting *Critical* at or above *Low* shows an inline error and saves nothing.
 - [ ] Settings survive a restart.
-- [ ] Closing the window keeps the app in the tray, and the window's webview process goes away.
 
 ## Alerts
 - [ ] At the low threshold: one notification, "Battery low — Mouse: 18 % — battery is getting
@@ -199,7 +211,7 @@ dongle.
 - [ ] Untick it: the entry is gone. Remove it in the OS settings instead: the box unticks by the
       next check (or *Refresh now*).
 - [ ] With the app running, start it again (`cargo run`): no second tray icon; the first copy's
-      window opens and the new process exits.
+      island opens and the new process exits.
 - [ ] Keyboard only: Tab reaches Refresh and every setting, with a visible focus ring. Esc,
       ⌘W / Ctrl+W and the close button shrink the island into its pill, which stays; on macOS
       the app you were in gets the focus back. On the pill, ⌘W / Ctrl+W do nothing, and on
@@ -224,7 +236,8 @@ dongle.
       **Run anyway**). The tray icon appears, it's listed in Settings → Apps, and it uninstalls
       from there.
 - [ ] Linux: the AppImage runs after `chmod +x` (the artifact's zip drops the executable bit),
-      and `sudo apt install ./….deb` installs it. The tray icon appears with BlueZ levels.
+      and `sudo apt install ./….deb` installs it. The tray icon appears, and the island lists the
+      USB and Bluetooth devices.
 - [ ] Release: bump the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, then
       tag `vX.Y.Z` and push the tag. A draft release appears with the four files and the notes
       from `.github/release-notes.md`. A tag that doesn't match the version fails in the first

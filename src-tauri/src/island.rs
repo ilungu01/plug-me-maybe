@@ -1,6 +1,7 @@
 //! The island: the black panel that grows out of the top centre of the screen
 //! (PLAN §5.1). Once opened, it stays on screen as the pill it grows out of until the
-//! user closes it (docs/DECISIONS.md, "The island stays as a pill"). This file is the
+//! app quits (docs/DECISIONS.md, "The island stays as a pill" and "The close button
+//! keeps the pill"); in window mode, closing the window closes it. This file is the
 //! pure part, tested on every OS: the state machine, what the page is told, and the
 //! geometry. The window glue is in `windows_ui.rs`, the macOS calls in
 //! `island_macos.rs`.

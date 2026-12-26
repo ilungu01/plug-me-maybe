@@ -125,10 +125,16 @@ pub struct Fixture(pub PathBuf);
 #[cfg(test)]
 impl Fixture {
     /// A folder with these files (folders made as needed); a path ending in `/` is an
-    /// empty folder. `name` must be unique among the tests.
+    /// empty folder. `name` only labels the folder: a counter makes each one unique, so
+    /// tests that build the same tree can run at the same time.
     pub fn files(name: &str, files: &[(&str, &[u8])]) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("plug-me-maybe-sysfs-{}-{name}", std::process::id()));
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "plug-me-maybe-sysfs-{}-{name}-{n}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         for (path, bytes) in files {

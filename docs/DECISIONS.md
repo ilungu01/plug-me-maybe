@@ -1409,3 +1409,68 @@ button, ⌘W / Ctrl+W or the OS close it completely" in *The island stays as a p
     devices;
   - still from earlier phases: the hedgehog-case checklist on Windows, the G502 as "mouse" on
     macOS, the Linux receiver checks, and a Windows game controller as "game controller".
+
+## Device list, phase 9: docs
+- **What it changes:** text, plus one test fix (below); nothing the app does changes.
+  - **README:** rewritten for the device list. It says what the app shows (USB devices with the
+    devices behind a receiver, Bluetooth devices, their kinds and levels) and how the island and
+    its pill behave: Esc, a click elsewhere, × and ⌘W / Ctrl+W shrink it, only *Quit* removes
+    it, and it is a normal window under Wayland or without a tray. It covers Settings behind the
+    gear or a device row (with *Show built-in devices*), the tray menu, alerts and start at
+    login. "Where the devices and levels come from" goes per OS, for USB and for Bluetooth. The
+    status line no longer says "phase 9 of 10", and the 10-minute `system_profiler` run and its
+    setting are gone.
+  - **Release notes:** the first line and "After starting it" describe the device list, the
+    island and its pill, and the one permission macOS asks for (notifications, at the first
+    warning).
+  - **TESTING.md:** *Tray* and *Main window* still described v1 (a battery icon, *Open window*,
+    a window whose webview goes away on close). They now check the plug and its states, the
+    counts in the tooltip and the menu, and *The island*: its sections and rows, the header, the
+    pill and Settings. The single-instance check opens the island, and the Linux release check
+    expects the device list. The intro says what the automated tests cover now.
+  - **Code comments and metadata:** the Cargo description, and the module docs of `lib.rs`
+    (windows were "destroyed on close") and `island.rs` (the island lived "until the user closes
+    it"; it now lives until the app quits, or until its window closes in window mode).
+- **Checked against the code while writing,** where the old text or a first draft was wrong:
+  - the receiver table is Logitech's (34 IDs) plus one HyperX and one Lenovo ID;
+  - the problem icon needs every source to have failed with no device listed;
+  - a row shows its time left whenever the estimator has one (3 samples over 2 min while it
+    drains), not only once the device is low;
+  - the app asks for one permission, for notifications, the first time it has a warning.
+- **Measurements** (PERFORMANCE.md, "At the end (phase 9)"), on the development Mac:
+  - idle 15.2 MB (1.0 MB above v1) and 0.02 s CPU in 5 min; open 23.7 MB; the first open shown
+    in 151 ms and sized in 209 ms; the binary 164 KiB above v1's.
+  - **Resolved, the pill's cost** ("The island stays as a pill" left it unmeasured): about 9 MB
+    above idle, plus WebKit's three helpers (about 90 MB RSS together) until *Quit*, and no CPU
+    between reads.
+  - **Resolved, the release size** (phase 6 left it unmeasured): 3,841,376 bytes against v1's
+    3,673,280, built the same way from `621cd79` in a temporary worktree.
+  - **`system_profiler` runs every 2 minutes by default, not every minute.** The check runs every
+    2 minutes and the profiler at most once a minute, so it runs on every check. It reaches once
+    a minute only with a shorter interval or after a USB plug event. Each open and *Refresh now*
+    run it too. That is PLAN §2 rule 2 as written, and the docs say "at most once a minute".
+  - **How the runs were counted:** polling the app's child processes every 0.2 s caught 2 of the
+    7 runs, which last about a tenth of a second. The unified log has every run, by process ID;
+    only process IDs and times were printed. zsh's `log` builtin hides `/usr/bin/log`, so the
+    first queries returned nothing.
+  - **A refresh the script didn't make,** at +368 s: a click on the pill, the tray icon or
+    *Refresh now*. The notes say so.
+  - The device counts in the Machine row are counts only: `system_profiler`'s JSON parsed
+    in-process and the IOUSB plane's object classes. No names or addresses were printed.
+- **Not done here:** the Windows and Linux measurements, which PLAN §2 leaves to the user; the
+  table has their columns.
+- **Fix, a flaky test** (a deviation: this phase was to change text only). The first test run
+  failed `a_receivers_children_come_with_their_names_kinds_and_power`. It and
+  `a_receivers_children_become_rows_under_it` both build their sysfs tree with `receiver()`, in
+  the same folder (`plug-me-maybe-sysfs-<pid>-receiver`), so when they ran at the same time one
+  could remove the other's files. It came with phase 7; phase 8 moved the fixture into
+  `sysfs.rs` unchanged. The module alone failed 1 run in 30. `Fixture::files` now adds a counter
+  to the folder name, as the settings tests' `TempDir` does, and the module passed 60 runs in a
+  row.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 337 tests passed (2 ignored) after the fix; the Windows and
+    Linux check scripts.
+  - The release app measured as PERFORMANCE.md says (read-only, as in phases 1 and 2), and the
+    debug app in demo mode for 12 s, with an empty log.
+- **Still to VERIFY:** phase 8's list, unchanged, and the Windows and Linux columns of
+  PERFORMANCE.md.

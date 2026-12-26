@@ -1,8 +1,11 @@
-//! Plug Me Maybe: a tray app that warns before Bluetooth devices run out of battery.
+//! Plug Me Maybe: a tray app that shows the USB and Bluetooth devices connected to the
+//! computer and warns before their batteries run out.
 //!
-//! The app starts with no windows at all; the tray icon is its only permanent UI.
-//! Windows are created on demand and destroyed on close (PLAN §2), so the process
-//! must keep running with zero windows. See [`on_run_event`].
+//! The app starts with no windows at all, and the tray icon is its only permanent UI:
+//! the island is created the first time it opens (then it stays as its pill until
+//! *Quit*, or until its window closes in window mode), and alert cards come and go
+//! (PLAN §2, docs/DECISIONS.md, "The island stays as a pill"). So the process must
+//! keep running with zero windows. See [`on_run_event`].
 //!
 //! If the tray icon can't be created, the island opens as a normal window instead,
 //! and closing it quits: a tray app without a tray must not keep running invisibly.

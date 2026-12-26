@@ -1,4 +1,5 @@
-A small tray app that warns you before your Bluetooth devices run out of battery.
+A small tray app that shows the USB and Bluetooth devices connected to your computer, with what
+each one is and its battery level, and warns you before one runs out of battery.
 
 ## Which file do I need?
 
@@ -30,4 +31,7 @@ plain GNOME that needs the "AppIndicator" extension.
 ## After starting it
 
 No window opens. The app lives in the menu bar on macOS and in the system tray elsewhere. Click
-its icon to see your devices and settings. On macOS it has no Dock icon.
+its icon and a panel grows out of the top of the screen with your devices; click a device or the
+gear button for the settings. Click elsewhere and it shrinks into a small pill that stays at the
+top of the screen; **Quit** in the icon's menu closes the app. On macOS it has no Dock icon, and
+the only permission it asks for is to show notifications, the first time it has a warning.
