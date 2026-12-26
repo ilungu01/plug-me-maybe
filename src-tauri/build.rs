@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "island_expand",
     "island_collapse",
     "island_shrunk",
+    "island_pill_width",
     // alert cards
     "get_alert",
     "snooze",

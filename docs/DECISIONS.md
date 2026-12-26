@@ -1629,3 +1629,54 @@ stop, as asked.
 - **Skipped:** *Hide this device* (proposed as optional), to keep the scope tight.
 - Measured offscreen, the earbuds' page is 850 px tall in the island, a receiver's 523 px, the
   webcam's 397 px: they fit this Mac's 1,200 px tall screen, and scroll on a shorter one.
+
+## The pill's reading
+
+Asked after the device page ("when the app is opened and the island is mounted but not
+expanded, can we display something in there?"), proposed and approved: a reading in the pill,
+and short moments with their own setting. Branch `feature/add-pill-status`, committed and pushed
+without a review stop, as asked.
+
+- **What it shows at rest:**
+  - the device that needs charging most (as the header picks it), its icon and level amber or
+    red;
+  - else the lowest one charging, with a green bolt;
+  - else the lowest battery, in plain white;
+  - else the plug and how many devices there are.
+
+  Devices whose warnings are off are left out, as in the header and the tray. The pill's label
+  says it for screen readers ("Open Plug Me Maybe, Mouse 18 %, low"); the text itself is hidden
+  from them.
+- **Its size.** Without a notch (this Mac, Windows, Linux) the pill keeps its 200 px, and a long
+  name is cut short. Around a notch, 44 px of black each side of it hold the icon (left) and the
+  level (right), with round ends; the notch alone keeps its tighter corners. The first open
+  still grows out of the notch itself: the pill only takes its width once the island has shrunk
+  into it.
+- **Moments:** when a battery turns low or critical, or a device starts charging, the pill grows
+  for 4 seconds to say so ("Mouse is critical · 8 %"; beside a notch "Mouse" left of it and
+  "Critical · 8 %" right of it), then goes back to its reading.
+  - It grows to fit its text: up to 360 px wide, or 130 px each side of a notch. A longer name is
+    cut short.
+  - Moments from one reading are said one after the other, three at most waiting.
+  - Opening the island stops them, and an open island ignores them: it shows everything already.
+  - The text fades out and in (110 ms) as it changes; with reduced motion it changes at once.
+  - Low and critical moments are the alerts, so the same rules apply: none while alerts are
+    paused, for a muted device, or for a snoozed one.
+  - Charging that starts is new: the monitor now reports it (`charging_started`), but not while
+    alerts are paused or for a muted device (a snooze doesn't hold it back: the snooze is about
+    the critical level). It reports it only for a device that was there at the last reading, so
+    one connected already charging says nothing, as connecting never notifies. Put on power
+    already full, a device "is charged".
+  - Rust sends them to the island after the snapshot, as `pill-moment`, only when the island
+    exists and the new **Say it in the pill** setting (`pillMoments`, on by default) is on. The
+    setting is hidden in window mode, which has no pill.
+- **Clicks follow the pill's width.** The page reports the width it draws (`island_pill_width`):
+  a wider pill at once, a narrower one once it has shrunk, and the rest width at once when the
+  island shrinks into the pill, since Rust sizes the window right after. While the window is the
+  pill, Rust makes only that much of it take clicks: a window region on Windows, an input shape
+  on X11. macOS lets clicks through transparent pixels by itself. The window keeps the open width
+  (468 px), wider than any pill, so it never needs resizing.
+- Checked offscreen as DOM state and layout numbers: the reading, the tones, the label, the
+  widths sent to Rust (200, then 347 for a long name, then back), the notch layout (273 px at
+  rest, the sides 44 px each, a long name cut at 130), a moment cut short by an open, and the
+  setting turned off. Settings is 819 px tall with the new switch (749 before).

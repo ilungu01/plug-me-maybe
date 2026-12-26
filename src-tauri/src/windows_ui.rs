@@ -455,10 +455,16 @@ fn begin_collapse(app: &AppHandle, turn: u64) {
 /// Makes the window the pill's size, once per collapse, and lets clicks beside the
 /// pill through to whatever is below.
 fn shrink_to_pill(app: &AppHandle, turn: u64) {
-    let (due, info, anchor) = {
+    let (due, info, anchor, pill_w) = {
         let state = app.state::<AppState>();
         let mut st = state.lock();
-        (st.island.shrink_due(turn), st.island.info, st.island.anchor)
+        let island = &mut st.island;
+        (
+            island.shrink_due(turn),
+            island.info,
+            island.anchor,
+            island.pill_w,
+        )
     };
     let (true, Some(info), Some(anchor)) = (due, info, anchor) else {
         return;
@@ -468,7 +474,29 @@ fn shrink_to_pill(app: &AppHandle, turn: u64) {
     };
     let (w, h) = info.pill_window_size();
     place_window(&window, anchor, w, h);
-    set_click_region(&window, Some(info.pill_rect()));
+    set_click_region(&window, Some(info.pill_rect(pill_w)));
+}
+
+/// `island_pill_width`: the page draws the pill `width` wide now (a reading around the
+/// notch, or something it says for a few seconds). While the window is the pill's
+/// size, only that much of it takes clicks; the window is always wide enough.
+pub fn set_pill_width(app: &AppHandle, width: f64) {
+    let handle = app.clone();
+    on_main_thread(app, move || {
+        let (info, is_pill, pill_w) = {
+            let state = handle.state::<AppState>();
+            let mut st = state.lock();
+            let island = &mut st.island;
+            island.pill_w = Some(width).filter(|w| w.is_finite());
+            (island.info, island.is_pill(), island.pill_w)
+        };
+        let (Some(info), true) = (info, is_pill) else {
+            return;
+        };
+        if let Some(window) = handle.get_webview_window(MAIN_LABEL) {
+            set_click_region(&window, Some(info.pill_rect(pill_w)));
+        }
+    });
 }
 
 /// Only `rect` (logical px, `(x, y, w, h)` in the window) takes clicks; the rest of the

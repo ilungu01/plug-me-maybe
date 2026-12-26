@@ -2,7 +2,8 @@
 // behind the gear button, and a page for each device (a click on its row). It grows out of
 // the notch or pill when it opens, shrinks back into the pill when the user looks away
 // or presses Esc or the close button, and the pill stays on screen until the app quits
-// (island.css).
+// (island.css). The pill shows one device's level, and for a few seconds what just
+// happened to a battery.
 // In window mode (no tray, or Linux under Wayland) the same page fills a normal window,
 // with no shape, no pill and no motion.
 import {
@@ -23,11 +24,14 @@ import {
   kindsText,
   levelClass,
   levelLabel,
+  momentContent,
   onDevicesUpdated,
   onIslandClose,
   onIslandCollapse,
   onIslandExpand,
+  onPillMoment,
   parseUsbId,
+  pillReading,
   portText,
   readsSection,
   sameSettings,
@@ -181,6 +185,7 @@ function render(snapshot) {
     renderPage();
     void loadDetails();
   }
+  renderPill(snapshot);
 }
 
 /** Puts the focus on the device list's row for `id`; false when it has none. */
@@ -853,11 +858,7 @@ new ResizeObserver(() => {
 // ---- settings ----
 
 const NUMBER_FIELDS = /** @type {const} */ (['lowThreshold', 'criticalThreshold', 'intervalSecs']);
-const FLAG_FIELDS = /** @type {const} */ ([
-  'notifications',
-  'popup',
-  'showBuiltIn',
-]);
+const FLAG_FIELDS = /** @type {const} */ (['notifications', 'popup', 'pillMoments', 'showBuiltIn']);
 
 /** @param {string} name */
 const field = (name) => /** @type {HTMLInputElement} */ (els.form.elements.namedItem(name));
@@ -1103,6 +1104,177 @@ async function shrinkIntoPill() {
   }
 }
 
+// ---- the pill's reading, and its moments ----
+
+const pill = {
+  root: $('pill-reading'),
+  icon: /** @type {SVGUseElement} */ ($('pill-reading').querySelector('.pill-icon use')),
+  name: /** @type {HTMLElement} */ ($('pill-reading').querySelector('.pill-name')),
+  value: /** @type {HTMLElement} */ ($('pill-reading').querySelector('.pill-value')),
+};
+
+/** Beside a notch, each side of the pill at rest, in px: room for an icon or "100 %". */
+const EAR = 44;
+/** The widest a moment makes the pill, and each side beside a notch. */
+const MOMENT_MAX_W = 360;
+const MOMENT_MAX_EAR = 130;
+/** How long the pill says each moment, and how long its text takes to fade. */
+const MOMENT_MS = 4000;
+const SWAP_MS = 110;
+/** From IslandInfo: whether the pill sits around a camera notch, and the notch's or
+ * plain pill's size. */
+let hasNotch = false;
+let notchW = 0;
+let notchH = 0;
+
+/** Set once the island first shrank into the pill: before, the shape is the notch or
+ * plain pill it grows out of. */
+let pillEver = false;
+/** The pill's width as drawn, and as last told to Rust. */
+let pillWidth = 0;
+let reportedPillWidth = 0;
+/** What the pill shows at rest. @type {import('./shared.js').PillReading | null} */
+let reading = null;
+/** Moments waiting to be said, oldest first. @type {import('./shared.js').Moment[]} */
+let moments = [];
+/** Counts runs of moments, so one cut short by an open stops. */
+let momentRun = 0;
+/** A moment is on show. */
+let saying = false;
+
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function renderPill(/** @type {import('./shared.js').Snapshot} */ snapshot) {
+  if (mode !== 'island') return;
+  reading = pillReading(snapshot);
+  if (isPill()) els.island.setAttribute('aria-label', pillLabel());
+  if (pillEver && !saying) showReading();
+}
+
+/** The pill's name for screen readers: what it does, then what it shows. */
+function pillLabel() {
+  return reading ? `Open Plug Me Maybe, ${reading.spoken}` : 'Open Plug Me Maybe';
+}
+
+function setTone(/** @type {import('./shared.js').Tone} */ tone) {
+  for (const each of ['plain', 'low', 'critical', 'charging']) {
+    pill.root.classList.toggle(`tone-${each}`, each === tone);
+  }
+}
+
+/** The pill at rest: its reading, at its rest width. Around a notch, the icon goes
+ * left of it and the level right of it. `now`: tell Rust the width at once. */
+function showReading(now = false) {
+  if (!reading) return;
+  pill.root.classList.remove('moment');
+  setTone(reading.tone);
+  pill.icon.setAttribute('href', `#${reading.icon}`);
+  setText(pill.name, reading.name);
+  setText(pill.value, hasNotch ? reading.short : reading.value);
+  setPillWidth(hasNotch && !reading.empty ? notchW + 2 * EAR : notchW, now);
+}
+
+/** A moment: "Mouse is critical · 8 %", or around a notch "Mouse" left of it and
+ * "Critical · 8 %" right of it. The pill grows to fit, up to a limit. */
+function showMoment(/** @type {import('./shared.js').Moment} */ moment) {
+  const content = momentContent(moment, current);
+  pill.root.classList.add('moment');
+  setTone(content.tone);
+  pill.icon.setAttribute('href', `#${content.icon}`);
+  if (hasNotch) {
+    setText(pill.name, content.name);
+    setText(pill.value, [capitalize(content.state), content.value].filter(Boolean).join(' · '));
+  } else {
+    setText(pill.name, `${content.name} is ${content.state}`);
+    setText(pill.value, content.value);
+  }
+  // As wide as its text, measured as laid out (the name is cut short past the limit).
+  const icon = 14;
+  const gap = 6;
+  const left = icon + (pill.name.textContent ? gap + pill.name.scrollWidth : 0);
+  const right = pill.value.textContent ? pill.value.scrollWidth : 0;
+  if (hasNotch) {
+    const side = Math.min(MOMENT_MAX_EAR, Math.max(EAR, Math.max(left, right) + 20));
+    setPillWidth(notchW + 2 * side);
+  } else {
+    setPillWidth(Math.min(MOMENT_MAX_W, Math.max(notchW, left + (right ? gap + right : 0) + 28)));
+  }
+}
+
+/** Draws the pill `width` wide (CSSOM, allowed by the CSP), and tells Rust how much of
+ * the window takes clicks: a wider pill at once, a narrower one once it has shrunk, or
+ * at once when `now` (the island is shrinking into it, and Rust sizes the window when
+ * it has). */
+function setPillWidth(/** @type {number} */ width, now = false) {
+  const w = Math.round(width);
+  if (w === pillWidth) {
+    if (now) reportPillWidth(w);
+    return;
+  }
+  const wider = w > pillWidth || now;
+  pillWidth = w;
+  const style = els.root.style;
+  style.setProperty('--pill-w', `${w}px`);
+  // Wider than a notch, its ends are round; the notch alone keeps its tighter corners.
+  style.setProperty('--pill-r', hasNotch && w <= notchW ? 'var(--notch-r)' : `${notchH / 2}px`);
+  if (wider) reportPillWidth(w);
+  else void pillSettled().then(() => pillWidth === w && reportPillWidth(w));
+}
+
+function reportPillWidth(/** @type {number} */ w) {
+  if (w === reportedPillWidth) return;
+  reportedPillWidth = w;
+  api.islandPillWidth(w).catch((e) => console.error('island_pill_width failed', e));
+}
+
+/** Resolves once the pill has reached its new width. */
+function pillSettled() {
+  return reducedMotion.matches ? Promise.resolve() : transitionEnd(els.island, ['width'], 600);
+}
+
+/** Fades the pill's text out, changes it, and fades it back in. */
+async function swapReading(/** @type {() => void} */ change) {
+  if (reducedMotion.matches) {
+    change();
+    return;
+  }
+  pill.root.classList.remove('shown');
+  await sleep(SWAP_MS);
+  change();
+  if (isPill()) pill.root.classList.add('shown');
+}
+
+/** Rust's pill-moment: the pill says each moment for a few seconds, in order, then
+ * goes back to its reading. Only the pill does; an open island already shows it all. */
+function onMoments(/** @type {import('./shared.js').Moment[]} */ list) {
+  if (!isPill() || !current?.settings.pillMoments) return;
+  moments.push(...list);
+  // A burst is said in order, but no more than three wait.
+  if (moments.length > 3) moments.splice(0, moments.length - 3);
+  if (!saying) void sayMoments();
+}
+
+async function sayMoments() {
+  const run = ++momentRun;
+  saying = true;
+  while (moments.length > 0 && run === momentRun && isPill()) {
+    const moment = /** @type {import('./shared.js').Moment} */ (moments.shift());
+    await swapReading(() => showMoment(moment));
+    await sleep(MOMENT_MS);
+  }
+  if (run !== momentRun) return; // cut short: whatever cut it handles the rest
+  saying = false;
+  if (isPill()) await swapReading(showReading);
+}
+
+/** The island opens: no more moments, and the reading goes. */
+function stopMoments() {
+  momentRun++;
+  moments = [];
+  saying = false;
+  pill.root.classList.remove('shown');
+}
+
 /** @param {import('./shared.js').IslandInfo | null} info */
 function setMode(info) {
   mode = info?.mode === 'island' ? 'island' : 'window';
@@ -1111,6 +1283,10 @@ function setMode(info) {
   document.body.classList.add('ready');
   if (!info || mode !== 'island') return;
   maxHeight = info.maxH;
+  hasNotch = info.hasNotch;
+  notchW = info.notchW;
+  notchH = info.notchH;
+  document.body.classList.toggle('has-notch', hasNotch);
   // The panel's content starts below the camera notch, which has no pixels.
   topInset = info.hasNotch ? info.notchH : 0;
   // CSSOM, allowed by the CSP: the shape the island grows out of. A pill has round
@@ -1134,7 +1310,7 @@ function setPill(/** @type {boolean} */ on) {
   els.inner.inert = on;
   if (on) {
     els.island.setAttribute('role', 'button');
-    els.island.setAttribute('aria-label', 'Open Plug Me Maybe');
+    els.island.setAttribute('aria-label', pillLabel());
     els.island.removeAttribute('aria-labelledby');
   } else {
     els.island.setAttribute('role', 'dialog');
@@ -1172,8 +1348,14 @@ function onCollapse(/** @type {number} */ turn) {
   wantOpen = false;
   collapseTurn = turn;
   setPill(true);
+  // The pill's reading, at its width, fading in once the shape has shrunk.
+  pillEver = true;
+  if (!saying) showReading(true);
   els.island.focus({ preventScroll: true });
   startShrink();
+  void shrunk.then(() => {
+    if (isPill()) pill.root.classList.add('shown');
+  });
   void savePending().then(() => {
     // An invalid edit is dropped, as a close drops it: the next open shows what's saved.
     if (!wantOpen && saved) {
@@ -1194,6 +1376,7 @@ function onExpand(/** @type {import('./shared.js').IslandInfo | null} */ info) {
   }
   if (info?.mode === 'island') setMode(info);
   wantOpen = true;
+  stopMoments();
   setPill(false);
   els.island.focus({ preventScroll: true });
   if (!isOpen() && reportedTurn !== collapseTurn) {
@@ -1265,6 +1448,7 @@ async function init() {
   await onIslandClose(onClose);
   await onIslandCollapse(onCollapse);
   await onIslandExpand(onExpand);
+  await onPillMoment(onMoments);
   const snapshot = await api.getState();
   setMode(snapshot.island);
   saved = snapshot.settings;

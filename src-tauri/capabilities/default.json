@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "The island (the main window): read state and a device's details, change settings and a device's warnings, refresh, resize, collapse into its pill, expand and close itself, and receive devices-updated, island-collapse, island-expand and island-close. No filesystem, shell or HTTP access.",
+  "description": "The island (the main window): read state and a device's details, change settings and a device's warnings, refresh, resize, collapse into its pill, say how wide its pill is drawn, expand and close itself, and receive devices-updated, pill-moment, island-collapse, island-expand and island-close. No filesystem, shell or HTTP access.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
@@ -15,6 +15,7 @@
     "allow-island-resize",
     "allow-island-expand",
     "allow-island-collapse",
-    "allow-island-shrunk"
+    "allow-island-shrunk",
+    "allow-island-pill-width"
   ]
 }

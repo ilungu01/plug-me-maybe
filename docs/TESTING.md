@@ -49,6 +49,29 @@ Terminal in System Settings → Notifications.
 - [ ] Setting *Critical* at or above *Low* shows an inline error and saves nothing.
 - [ ] Settings survive a restart.
 
+## The pill
+- [ ] Open the island, then press Esc: once it has shrunk, the pill shows the device that needs
+      charging most, e.g. the demo Mouse: its icon and "18 %" in amber when low, red when critical.
+      With none low or critical, a device that is charging shows with a green bolt; with none
+      charging, the lowest battery in plain white.
+- [ ] Mac without a notch, Windows and Linux (X11): the pill stays 200 px wide; a long name is cut
+      short with "…". Mac with a notch: the icon sits left of the notch and the level right of it,
+      in a black shape about 44 px wider than the notch on each side.
+- [ ] As the demo Mouse turns critical, or the Headphones turn low or critical or start charging,
+      the pill grows for about 4 seconds to say so ("Mouse is critical · 10 %", "Headphones is
+      charging · N %"), then shrinks back. Two at once are said one after the other. Beside a
+      notch the name goes left of it and "Critical · 8 %" right of it.
+- [ ] While it is grown, a click anywhere on it opens the island (Windows and X11 too: the click
+      area follows its width). Clicks beside it, on what's below, still go through.
+- [ ] Opening the island in the middle of a moment stops it; the next shrink shows the reading.
+- [ ] Nothing is said while the island is open, while alerts are paused, for a device whose
+      warnings are off, or for a device that was connected already charging. Connecting or
+      disconnecting a device says nothing.
+- [ ] Settings → *Say it in the pill* off: the pill keeps its reading but says nothing.
+- [ ] With VoiceOver (or Narrator, or Orca), the pill reads "Open Plug Me Maybe, Mouse 18 %, low".
+- [ ] With reduced motion on, the pill changes size at once, with no fade.
+- [ ] Linux under Wayland (window mode): no pill, and no *Say it in the pill* setting.
+
 ## A device's page
 - [ ] Clicking a device, or Enter or Space on a focused row, opens its page in the island: its icon,
       name, and a line saying what it is and how it's connected ("Mouse · Bluetooth",

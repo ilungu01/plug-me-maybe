@@ -51,9 +51,17 @@ USB devices, then your Bluetooth devices, each with:
 
 The lowest battery comes first in each section, and the header names the device that needs
 charging. Click a device to open its page (below). Click elsewhere or press **Esc** and the island
-shrinks into a small pill that stays at
-the top of the screen; click the pill (or the tray icon) to open it again. The close button and
-**⌘W** / **Ctrl+W** shrink it too. Only **Quit**, in the tray menu, takes it away.
+shrinks into a small pill that stays at the top of the screen; click the pill (or the tray icon) to
+open it again. The close button and **⌘W** / **Ctrl+W** shrink it too. Only **Quit**, in the tray
+menu, takes it away.
+
+**The pill** shows one device's battery: the one that needs charging most, its icon amber or red;
+else the lowest one charging, with a green bolt; else the lowest battery. When no device reports
+a battery, it shows the plug and how many devices there are. On a Mac with a notch, the icon sits
+left of the notch and the level right of it. When a battery turns low or critical, or a device
+starts charging, the pill grows for a few seconds to say so ("Mouse is critical · 8 %"), as long as
+alerts aren't paused; turn that off in Settings with **Say it in the pill**. Devices whose warnings
+are off are left out.
 
 On Linux under Wayland, where apps can't place their windows, it is a normal window instead;
 closing it leaves the app in the tray. Without a tray at all, the window is the app: closing it
@@ -77,12 +85,12 @@ quits.
 Its Bluetooth address is never shown. **‹ Devices** goes back to the list. If the device
 disconnects while its page is open, the page says so.
 
-**Settings.** Click the gear button to open them in the island: when to warn (low
-and critical levels), how to warn (system notifications, the on-screen popup), how often to check,
-and **Show built-in devices** (off by default: the laptop's own camera, keyboard or fingerprint
-reader stay hidden). Each setting has a line explaining it. Changes are saved as you make them, as
-JSON in the OS config folder (`com.plugmemaybe.app/settings.json`), along with the devices whose
-warnings you turned off.
+**Settings.** Click the gear button to open them in the island: when to warn (low and critical
+levels), how to warn (system notifications, the on-screen popup, the pill), how often to check, and
+**Show built-in devices** (off by default: the laptop's own camera, keyboard or fingerprint reader
+stay hidden). Each setting has a line explaining it. Changes are saved as you make them, as JSON in
+the OS config folder (`com.plugmemaybe.app/settings.json`), along with the devices whose warnings
+you turned off.
 
 **The tray menu** (right-click the icon; on Linux any click) lists the devices and any problem
 reading them, then **Open Plug Me Maybe**, **Refresh now**, **Pause alerts for 1 h**, **Start at

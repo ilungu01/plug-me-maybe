@@ -99,6 +99,11 @@ pub struct Update {
     /// Ids of devices whose critical alert is over because the battery recovered
     /// (re-armed past the hysteresis margin). Their alert cards should close.
     pub resolved: Vec<String>,
+    /// Ids of devices that started charging since the last update, for the pill to
+    /// say so. Like alerts, none while alerts are paused or for a muted device; and
+    /// none for a device that wasn't there at the last update: one connected already
+    /// charging was connected, not plugged in.
+    pub charging_started: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -234,6 +239,8 @@ pub struct Monitor {
     paused_until: Option<f64>,
     /// Devices the user doesn't want warnings for (Settings' `mutedDevices`).
     muted: HashSet<String>,
+    /// When the last update ran: a device seen then was there all along.
+    last_update: Option<f64>,
 }
 
 impl Monitor {
@@ -243,6 +250,7 @@ impl Monitor {
             devices: HashMap::new(),
             paused_until: None,
             muted: HashSet::new(),
+            last_update: None,
         }
     }
 
@@ -263,13 +271,16 @@ impl Monitor {
             self.paused_until = None;
         }
         let paused = self.paused_until.is_some();
+        let previous = self.last_update.replace(now);
         let mut out = Update::default();
 
         for device in devices {
             let Some(battery) = device.effective_battery() else {
                 continue;
             };
+            let known = self.devices.contains_key(&device.id);
             let state = self.devices.entry(device.id.clone()).or_default();
+            let was_there = known && previous == Some(state.last_seen);
             state.last_seen = now;
             if device.coarse.is_some() {
                 // A word stands for a range, not a measurement: no estimate from it.
@@ -285,10 +296,14 @@ impl Monitor {
                 Some(charge) => charge != Charge::NotCharging,
                 None => state.climbing(now),
             };
-            state.charging = charging;
+            let was_charging = std::mem::replace(&mut state.charging, charging);
+            let muted = self.muted.contains(&device.id);
+            if charging && !was_charging && was_there && !muted && !paused {
+                out.charging_started.push(device.id.clone());
+            }
             // A charging device is taken care of, and a muted one is the user's call:
             // neither raises alerts, so neither has a card.
-            let quiet = charging || self.muted.contains(&device.id);
+            let quiet = charging || muted;
             let was_quiet = std::mem::replace(&mut state.quiet, quiet);
             // A critical card closes when the level recovers, when charging starts, or
             // when the device is muted.
@@ -1038,6 +1053,72 @@ mod tests {
         h.advance(60.0);
         h.feed_device(&mouse(46).charge(Charge::NotCharging));
         assert!(h.monitor.minutes_left(ID).is_some());
+    }
+
+    // ---- the pill: charging that starts ----
+
+    #[test]
+    fn charging_that_starts_is_reported_once() {
+        let mut h = Harness::new();
+        assert!(h.feed_device(&mouse(40)).charging_started.is_empty());
+        h.advance(60.0);
+        let plugged = mouse(40).charge(Charge::Charging);
+        assert_eq!(h.feed_device(&plugged).charging_started, [ID]);
+        h.advance(60.0);
+        assert!(h.feed_device(&plugged).charging_started.is_empty());
+        h.advance(60.0);
+        h.feed_device(&mouse(41).charge(Charge::NotCharging));
+        h.advance(60.0);
+        assert_eq!(h.feed_device(&plugged).charging_started, [ID]);
+    }
+
+    #[test]
+    fn charging_guessed_from_a_rising_level_is_reported_too() {
+        let mut h = Harness::new();
+        let mut started = Vec::new();
+        for level in [30, 33, 36, 39] {
+            started.extend(h.feed_device(&mouse(level)).charging_started);
+            h.advance(120.0);
+        }
+        assert_eq!(started, [ID]);
+    }
+
+    #[test]
+    fn a_device_connected_already_charging_is_no_news() {
+        let mut h = Harness::new();
+        let plugged = mouse(40).charge(Charge::Charging);
+        assert!(h.feed_device(&plugged).charging_started.is_empty());
+
+        // Gone for a reading, then back charging: it was connected, not plugged in.
+        h.advance(60.0);
+        h.feed_device(&mouse(40).charge(Charge::NotCharging));
+        h.advance(60.0);
+        h.monitor.update(&[], TH);
+        h.advance(60.0);
+        assert!(h.feed_device(&plugged).charging_started.is_empty());
+    }
+
+    #[test]
+    fn charging_while_paused_or_muted_is_not_reported() {
+        let mut h = Harness::new();
+        h.feed_device(&mouse(40));
+        h.monitor.pause_all(3600.0);
+        h.advance(60.0);
+        assert!(
+            h.feed_device(&mouse(40).charge(Charge::Charging))
+                .charging_started
+                .is_empty()
+        );
+
+        let mut h = Harness::new();
+        h.feed_device(&mouse(40));
+        h.monitor.set_muted(&[ID.to_owned()]);
+        h.advance(60.0);
+        assert!(
+            h.feed_device(&mouse(40).charge(Charge::Charging))
+                .charging_started
+                .is_empty()
+        );
     }
 
     // ---- the device page: its log, mutes and snoozes ----

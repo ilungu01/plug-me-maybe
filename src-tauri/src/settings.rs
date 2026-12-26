@@ -35,6 +35,9 @@ pub struct Settings {
     pub notifications: bool,
     /// Show the on-screen card for critical alerts.
     pub popup: bool,
+    /// Let the pill say for a few seconds which battery turned low or critical, or
+    /// started charging.
+    pub pill_moments: bool,
     /// List built-in devices too (a laptop's own camera, keyboard…).
     pub show_built_in: bool,
     /// The ids of the devices whose warnings are off (their device page's switch).
@@ -49,6 +52,7 @@ impl Default for Settings {
             interval_secs: 120,
             notifications: true,
             popup: true,
+            pill_moments: true,
             show_built_in: false,
             muted_devices: Vec::new(),
         }
@@ -83,6 +87,7 @@ impl Settings {
             interval_secs,
             notifications: flag("notifications", d.notifications),
             popup: flag("popup", d.popup),
+            pill_moments: flag("pillMoments", d.pill_moments),
             show_built_in: flag("showBuiltIn", d.show_built_in),
             muted_devices: field("mutedDevices")
                 .and_then(Value::as_array)
@@ -219,7 +224,7 @@ mod tests {
         assert_eq!(s.low_threshold, 20);
         assert_eq!(s.critical_threshold, 10);
         assert_eq!(s.interval_secs, 120);
-        assert!(s.notifications && s.popup);
+        assert!(s.notifications && s.popup && s.pill_moments);
         assert!(!s.show_built_in);
         assert_eq!(
             s.thresholds(),
@@ -289,6 +294,7 @@ mod tests {
                 "intervalSecs": 120,
                 "notifications": true,
                 "popup": true,
+                "pillMoments": true,
                 "showBuiltIn": false,
                 "mutedDevices": [],
             })
@@ -303,6 +309,7 @@ mod tests {
             interval_secs: 300,
             notifications: false,
             popup: true,
+            pill_moments: false,
             show_built_in: true,
             muted_devices: vec!["AA:BB:CC:DD:EE:01".into(), "usb:046D:C52B@1-2".into()],
         };
@@ -390,6 +397,7 @@ mod tests {
             interval_secs: 60,
             notifications: false,
             popup: false,
+            pill_moments: false,
             show_built_in: true,
             muted_devices: vec!["AA:BB:CC:DD:EE:01".into()],
         };

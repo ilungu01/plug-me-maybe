@@ -10,6 +10,7 @@ export const EVENTS = Object.freeze({
   islandCollapse: 'island-collapse',
   islandExpand: 'island-expand',
   alertUpdated: 'alert-updated',
+  pillMoment: 'pill-moment',
 });
 
 /**
@@ -26,8 +27,11 @@ export const EVENTS = Object.freeze({
  *             depth: number }} DeviceView
  * @typedef {{ source: SourceKind, message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
- *             notifications: boolean, popup: boolean, showBuiltIn: boolean,
- *             mutedDevices: string[] }} Settings
+ *             notifications: boolean, popup: boolean, pillMoments: boolean,
+ *             showBuiltIn: boolean, mutedDevices: string[] }} Settings
+ * @typedef {'low' | 'critical' | 'charging' | 'charged'} MomentKind
+ * @typedef {{ deviceId: string, name: string, kind: MomentKind, battery: number | null,
+ *             coarse: Coarse | null }} Moment
  * @typedef {{ history: [number, number][], snoozedFor: number | null,
  *             checkedAgo: number | null }} DeviceDetails
  * @typedef {{ mode: 'island' | 'window', hasNotch: boolean, notchW: number, notchH: number,
@@ -68,6 +72,10 @@ export const api = Object.freeze({
   /** Tells Rust the shape has shrunk into the pill of collapse `turn`, so it can make
    * the window the pill's size. */
   islandShrunk: (/** @type {number} */ turn) => tauri.core.invoke('island_shrunk', { turn }),
+  /** Tells Rust how wide the pill is drawn now, so only that much of its window takes
+   * clicks (Windows, X11). */
+  islandPillWidth: (/** @type {number} */ width) =>
+    tauri.core.invoke('island_pill_width', { width }),
   /** Closes the calling window (the app keeps running in the tray). For the island this
    * starts its close: Rust answers with island-close. */
   closeWindow: () => tauri.window.getCurrentWindow().close(),
@@ -100,6 +108,11 @@ export function onIslandCollapse(/** @type {(turn: number) => void} */ callback)
 /** Calls `callback(info)` when the pill should grow again, with the screen it's on now. */
 export function onIslandExpand(/** @type {(info: IslandInfo) => void} */ callback) {
   return tauri.event.listen(EVENTS.islandExpand, (event) => callback(event.payload));
+}
+
+/** Calls `callback(moments)` when the pill should say something for a few seconds. */
+export function onPillMoment(/** @type {(m: Moment[]) => void} */ callback) {
+  return tauri.event.listen(EVENTS.pillMoment, (event) => callback(event.payload));
 }
 
 /** Calls `callback(card)` when this card's level or estimate changes. */
@@ -422,4 +435,88 @@ export function historyRows(/** @type {[number, number][]} */ history, count = 1
   const picked = new Set();
   for (let i = 0; i < count; i++) picked.add(Math.round((i * (history.length - 1)) / (count - 1)));
   return [...picked].sort((a, b) => b - a).map((i) => history[i]);
+}
+
+// ---- the pill ----
+
+/**
+ * @typedef {'plain' | 'low' | 'critical' | 'charging'} Tone
+ * @typedef {{ icon: string, tone: Tone, name: string, value: string, short: string,
+ *             spoken: string, empty: boolean }} PillReading
+ */
+
+/** A device's level as the pill shows it: "18 %", or the word it reports. */
+function pillValue(/** @type {DeviceView} */ device) {
+  return device.coarse ? coarseLabel(device.coarse) : formatPercent(device.effective);
+}
+
+/** The device with the lowest level among `devices`; the first one on a tie. */
+function lowestOf(/** @type {DeviceView[]} */ devices) {
+  /** @type {DeviceView | null} */
+  let lowest = null;
+  for (const device of devices) {
+    if (lowest === null || (device.effective ?? 100) < (lowest.effective ?? 100)) lowest = device;
+  }
+  return lowest;
+}
+
+/** @returns {PillReading} */
+function deviceReading(/** @type {DeviceView} */ device, /** @type {Tone} */ tone) {
+  const value = pillValue(device);
+  const state = tone === 'plain' ? '' : tone;
+  const spoken = device.coarse
+    ? [device.name, value.toLowerCase(), tone === 'charging' ? 'charging' : ''].filter(Boolean).join(', ')
+    : `${device.name} ${value}${state ? `, ${state}` : ''}`;
+  return {
+    icon: tone === 'charging' ? 'i-bolt' : iconFor(device),
+    tone,
+    name: device.name,
+    value,
+    short: value,
+    spoken,
+    empty: false,
+  };
+}
+
+/** What the pill shows at rest: the device that needs charging most (its icon amber or
+ * red), else the lowest one charging (a green bolt), else the lowest battery, else the
+ * plug and how many devices there are. Devices whose warnings are off are left out.
+ * `short` is the value alone, for beside a notch; `spoken` is for screen readers. */
+export function pillReading(/** @type {Snapshot} */ s) {
+  const devices = s.devices.filter((device) => !device.muted);
+  const urgent = mostUrgent(devices);
+  if (urgent) return deviceReading(urgent, urgent.level === 'critical' ? 'critical' : 'low');
+  const withLevel = devices.filter((device) => device.effective != null);
+  const charging = lowestOf(withLevel.filter((device) => device.charge === 'charging'));
+  if (charging) return deviceReading(charging, 'charging');
+  const lowest = lowestOf(withLevel);
+  if (lowest) return deviceReading(lowest, 'plain');
+  const count = s.devices.length;
+  const text = count === 1 ? '1 device' : `${count} devices`;
+  return {
+    icon: 'i-plug',
+    tone: 'plain',
+    name: '',
+    value: s.hasRead ? text : 'Checking…',
+    short: s.hasRead ? String(count) : '…',
+    spoken: s.hasRead ? text : 'checking devices',
+    empty: s.hasRead && count === 0,
+  };
+}
+
+/** What the pill says about a moment: the device's icon in the level's colour, or a
+ * green bolt; its name; what happened ("critical", "charging"…); and its level, left
+ * out for a level given as a word, which the state already says. */
+export function momentContent(/** @type {Moment} */ moment, /** @type {Snapshot | null} */ s) {
+  const device = s?.devices.find((d) => d.id === moment.deviceId);
+  const charging = moment.kind === 'charging' || moment.kind === 'charged';
+  /** @type {Tone} */
+  const tone = charging ? 'charging' : moment.kind === 'critical' ? 'critical' : 'low';
+  return {
+    icon: charging ? 'i-bolt' : device ? iconFor(device) : 'i-plug',
+    tone,
+    name: moment.name,
+    state: moment.kind,
+    value: moment.coarse || moment.battery == null ? '' : formatPercent(moment.battery),
+  };
 }

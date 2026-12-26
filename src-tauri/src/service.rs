@@ -18,7 +18,7 @@ use crate::backends::{Problem, ReadRequest, Reading, SourceKind, Sources};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 use crate::island::{Island, IslandInfo};
-use crate::model::{self, Alert, AlertCard, Device, DeviceView, Level};
+use crate::model::{self, Alert, AlertCard, Charge, Coarse, Device, DeviceView, Level};
 use crate::monitor::{Monitor, Update};
 use crate::settings::Settings;
 use crate::{commands, tray, windows_ui};
@@ -56,6 +56,30 @@ pub struct State {
     pub island: Island,
     /// When the devices were last read.
     pub checked_at: Option<Instant>,
+}
+
+/// What the pill says for a few seconds (`pill-moment`): a battery that turned low or
+/// critical, or a device that started charging. The same rules as alerts decide.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moment {
+    pub device_id: String,
+    pub name: String,
+    pub kind: MomentKind,
+    /// The effective level; `None` when the device reports none.
+    pub battery: Option<u8>,
+    /// Set when the device reports its level only as a word.
+    pub coarse: Option<Coarse>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MomentKind {
+    Low,
+    Critical,
+    Charging,
+    /// Put on power already full.
+    Charged,
 }
 
 /// What a device page shows besides the device's row: `device_details`' answer.
@@ -114,6 +138,40 @@ impl State {
             island: Island::default(),
             checked_at: None,
         }
+    }
+
+    /// What the pill should say about this update, if the user wants it to: each
+    /// alert, then each device that started charging.
+    pub fn moments(&self, update: &Update) -> Vec<Moment> {
+        if !self.settings.pill_moments {
+            return Vec::new();
+        }
+        let alerts = update.alerts.iter().map(|alert| Moment {
+            device_id: alert.device_id.clone(),
+            name: alert.device_name.clone(),
+            kind: if alert.level == Level::Critical {
+                MomentKind::Critical
+            } else {
+                MomentKind::Low
+            },
+            battery: Some(alert.battery),
+            coarse: alert.coarse,
+        });
+        let charging = update.charging_started.iter().filter_map(|id| {
+            let view = self.devices.iter().find(|view| &view.device.id == id)?;
+            Some(Moment {
+                device_id: id.clone(),
+                name: view.device.name.clone(),
+                kind: if view.charge == Some(Charge::Full) {
+                    MomentKind::Charged
+                } else {
+                    MomentKind::Charging
+                },
+                battery: view.effective,
+                coarse: view.device.coarse,
+            })
+        });
+        alerts.chain(charging).collect()
     }
 
     pub fn device_details(&self, id: &str) -> DeviceDetails {
@@ -302,17 +360,22 @@ async fn tick(app: &AppHandle, sources: &Arc<Sources>) {
             )
         });
 
-    let (update, changed, card_updates, settings) = {
+    let (update, changed, card_updates, settings, moments) = {
         let state = app.state::<AppState>();
         let mut st = state.lock();
         let (update, changed) = st.apply(reading);
         let card_updates = st.refresh_cards();
-        (update, changed, card_updates, st.settings.clone())
+        let moments = st.moments(&update);
+        (update, changed, card_updates, st.settings.clone(), moments)
     };
 
     tray::refresh(app);
     if changed {
         commands::emit_devices_updated(app);
+    }
+    // After the snapshot, so the page knows the devices it names.
+    if !moments.is_empty() {
+        commands::emit_pill_moments(app, &moments);
     }
     for device_id in &update.resolved {
         windows_ui::close_alert_card(app, device_id);
@@ -399,6 +462,56 @@ mod tests {
             source,
             message: message.into(),
         }
+    }
+
+    #[test]
+    fn moments_name_alerts_then_charging_unless_turned_off() {
+        let (mut st, time) = state();
+        let earbuds = |b, charge| Device::new("e", "Earbuds", Some(b), "test").charge(charge);
+        st.apply(ok(vec![mouse(50), earbuds(40, Charge::NotCharging)]));
+        *time.lock().unwrap() += 60.0;
+        let (update, _) = st.apply(ok(vec![mouse(8), earbuds(40, Charge::Charging)]));
+        let moments = st.moments(&update);
+        assert_eq!(
+            moments,
+            [
+                Moment {
+                    device_id: "m".into(),
+                    name: "Mouse".into(),
+                    kind: MomentKind::Critical,
+                    battery: Some(8),
+                    coarse: None,
+                },
+                Moment {
+                    device_id: "e".into(),
+                    name: "Earbuds".into(),
+                    kind: MomentKind::Charging,
+                    battery: Some(40),
+                    coarse: None,
+                },
+            ]
+        );
+        let json = serde_json::to_value(&moments[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "deviceId": "m", "name": "Mouse", "kind": "critical", "battery": 8, "coarse": null,
+            })
+        );
+        st.settings.pill_moments = false;
+        assert!(st.moments(&update).is_empty());
+    }
+
+    #[test]
+    fn a_device_put_on_power_full_is_charged() {
+        let (mut st, time) = state();
+        let pad = |charge| Device::new("p", "Pad", Some(100), "test").charge(charge);
+        st.apply(ok(vec![pad(Charge::NotCharging)]));
+        *time.lock().unwrap() += 60.0;
+        let (update, _) = st.apply(ok(vec![pad(Charge::Full)]));
+        let moments = st.moments(&update);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].kind, MomentKind::Charged);
     }
 
     #[test]

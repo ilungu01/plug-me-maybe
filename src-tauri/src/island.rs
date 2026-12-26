@@ -166,10 +166,15 @@ impl IslandInfo {
     }
 
     /// The pill inside that window, as `(x, y, w, h)`: the only part that takes clicks.
-    /// The transparent sides let them through to whatever is below.
-    pub fn pill_rect(&self) -> (f64, f64, f64, f64) {
-        let x = (self.window_width() - self.notch_w) / 2.0;
-        (x, 0.0, self.notch_w, self.notch_h)
+    /// The transparent sides let them through to whatever is below. `pill_w` is the
+    /// width the page last reported (wider around a notch with a reading, or while it
+    /// says something); it is kept between the notch's width and the window's.
+    pub fn pill_rect(&self, pill_w: Option<f64>) -> (f64, f64, f64, f64) {
+        let w = pill_w
+            .filter(|w| w.is_finite())
+            .map_or(self.notch_w, |w| w.clamp(self.notch_w, self.window_width()));
+        let x = (self.window_width() - w) / 2.0;
+        (x, 0.0, w, self.notch_h)
     }
 }
 
@@ -358,6 +363,8 @@ pub struct Island {
     pub info: Option<IslandInfo>,
     /// Where it hangs from (island mode only).
     pub anchor: Option<Anchor>,
+    /// The pill's width as the page last reported it (`island_pill_width`).
+    pub pill_w: Option<f64>,
     built_at: Option<Instant>,
     loaded_at: Option<Instant>,
     sized: bool,
@@ -444,6 +451,12 @@ impl Island {
         }
     }
 
+    /// Whether the window is the pill's size now: collapsed, and shrunk for this
+    /// collapse. Then the pill's click region follows its width.
+    pub fn is_pill(&self) -> bool {
+        self.phase == Phase::Collapsed && self.shrunk
+    }
+
     /// The page may size the window only while the island opens or is open: never while
     /// it shrinks into the pill, which sizes the window itself.
     pub fn resizable(&self) -> bool {
@@ -466,6 +479,8 @@ impl Island {
     pub fn built(&mut self, epoch: u64, now: Instant) {
         if self.epoch == epoch {
             self.built_at = Some(now);
+            // A new page reports its pill's width once it has one.
+            self.pill_w = None;
         }
     }
 
@@ -685,10 +700,26 @@ mod tests {
         let visible = Rect::new(0.0, 70.0, 1512.0, 875.0);
         let notch = IslandInfo::cocoa(frame, visible, Some((185.0, 32.0)));
         assert_eq!(notch.pill_window_size(), (OPEN_WIDTH, 32.0));
-        assert_eq!(notch.pill_rect(), (141.5, 0.0, 185.0, 32.0));
+        assert_eq!(notch.pill_rect(None), (141.5, 0.0, 185.0, 32.0));
         let pill = IslandInfo::physical(area(0, 0, 1920, 1040), 1.0);
         assert_eq!(pill.pill_window_size(), (468.0, 32.0));
-        assert_eq!(pill.pill_rect(), (134.0, 0.0, 200.0, 32.0));
+        assert_eq!(pill.pill_rect(None), (134.0, 0.0, 200.0, 32.0));
+    }
+
+    #[test]
+    fn the_pill_takes_clicks_as_wide_as_the_page_draws_it() {
+        let frame = Rect::new(0.0, 0.0, 1512.0, 982.0);
+        let visible = Rect::new(0.0, 70.0, 1512.0, 875.0);
+        let notch = IslandInfo::cocoa(frame, visible, Some((185.0, 32.0)));
+        // A reading each side of the notch.
+        assert_eq!(notch.pill_rect(Some(273.0)), (97.5, 0.0, 273.0, 32.0));
+        let pill = IslandInfo::physical(area(0, 0, 1920, 1040), 1.0);
+        // Saying something for a few seconds.
+        assert_eq!(pill.pill_rect(Some(320.0)), (74.0, 0.0, 320.0, 32.0));
+        // Never narrower than the notch or pill, nor wider than the window.
+        assert_eq!(pill.pill_rect(Some(50.0)), (134.0, 0.0, 200.0, 32.0));
+        assert_eq!(pill.pill_rect(Some(9000.0)), (0.0, 0.0, 468.0, 32.0));
+        assert_eq!(pill.pill_rect(Some(f64::NAN)), (134.0, 0.0, 200.0, 32.0));
     }
 
     #[test]

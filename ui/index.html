@@ -84,6 +84,9 @@
       <symbol id="i-back" viewBox="0 0 24 24">
         <path d="M14.5 6l-6 6 6 6" />
       </symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24">
+        <path d="M13.5 2.5L5.5 13.5h6l-1 8 8-11h-6z" />
+      </symbol>
       <symbol id="i-chevron" viewBox="0 0 24 24">
         <path d="M9.5 6l6 6-6 6" />
       </symbol>
@@ -94,6 +97,17 @@
          clipped to it. -->
     <div id="island" class="island" role="dialog" aria-labelledby="app-title" tabindex="-1">
       <div class="island-clip">
+        <!-- What the pill shows once the island has shrunk into it: one device's level,
+             or for a few seconds what just happened. Around a notch, the left half goes
+             left of it and the right half right of it. The pill's own label says it
+             for screen readers. -->
+        <div id="pill-reading" class="pill-reading" aria-hidden="true">
+          <span class="pill-side pill-left">
+            <svg class="icon pill-icon" focusable="false"><use href="#i-plug" /></svg>
+            <span class="pill-name"></span>
+          </span>
+          <span class="pill-side pill-right"><span class="pill-value"></span></span>
+        </div>
         <div class="island-inner">
           <header id="header" class="header">
             <h1 id="app-title" class="visually-hidden">Plug Me Maybe</h1>
@@ -247,6 +261,22 @@
                           role="switch"
                           class="switch"
                           aria-describedby="popup-help"
+                        />
+                      </label>
+                      <label class="toggle pill-only">
+                        <span class="field-text">
+                          <span class="field-label">Say it in the pill</span>
+                          <span id="pill-moments-help" class="help" aria-hidden="true">
+                            For a few seconds, the pill at the top of the screen says which battery
+                            turned low or critical, or started charging.
+                          </span>
+                        </span>
+                        <input
+                          name="pillMoments"
+                          type="checkbox"
+                          role="switch"
+                          class="switch"
+                          aria-describedby="pill-moments-help"
                         />
                       </label>
                     </div>

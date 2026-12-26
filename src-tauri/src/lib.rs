@@ -134,6 +134,7 @@ pub fn run() {
             commands::island_expand,
             commands::island_collapse,
             commands::island_shrunk,
+            commands::island_pill_width,
             commands::get_alert,
             commands::snooze,
             commands::dismiss_alert,

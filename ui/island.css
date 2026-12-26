@@ -21,6 +21,9 @@
   --top-inset: 0px;
   /* Set by main.js: the open shape's height, measured from the content. */
   --open-h: 0px;
+  /* Set by main.js once the island has shrunk into the pill: the pill's width (wider
+     around a notch with a reading beside it, or while it says something) and its
+     corner radius. Until then the notch's or plain pill's own. */
   /* The open shape: its bottom corners, and the concave curves ("ears") that join its
      sides to the top edge of the screen. Tune by eye. */
   --radius: 26px;
@@ -125,11 +128,11 @@ html,
   position: absolute;
   top: 0;
   left: 50%;
-  width: var(--notch-w);
+  width: var(--pill-w, var(--notch-w));
   height: var(--notch-h);
   transform: translateX(-50%);
   background: var(--bg);
-  border-radius: 0 0 var(--notch-r) var(--notch-r);
+  border-radius: 0 0 var(--pill-r, var(--notch-r)) var(--pill-r, var(--notch-r));
   box-shadow: 0 12px 24px -12px rgb(0 0 0 / 0);
   color: var(--text);
   font-size: 13px;
@@ -714,6 +717,103 @@ html,
   font-size: 12px;
 }
 
+/* ---- the pill's reading (main.js fills it) ---- */
+
+/* One line, centred: icon, name, level. Hidden until the shape has shrunk into the
+   pill, and while the text changes. */
+.pill-reading {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--notch-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 100ms ease-in;
+  pointer-events: none;
+}
+
+.pill-reading.shown {
+  opacity: 1;
+  transition: opacity 160ms ease-out;
+}
+
+.island.open .pill-reading {
+  opacity: 0;
+  transition: none;
+}
+
+.pill-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pill-right {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.pill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill-name:empty {
+  display: none;
+}
+
+/* The level's colour on the icon and the level, as on the rows; the words say it too
+   in a moment, and the pill's label always. */
+.tone-low .pill-icon,
+.tone-low .pill-value {
+  color: var(--low-text);
+}
+
+.tone-critical .pill-icon,
+.tone-critical .pill-value {
+  color: var(--critical-text);
+}
+
+.tone-charging .pill-icon,
+.tone-charging .pill-value {
+  color: var(--charging);
+}
+
+/* Around a notch: the left side left of it, the right side right of it, each centred
+   in the room beside it. At rest the left side is the icon alone. */
+.has-notch .pill-reading {
+  justify-content: space-between;
+  padding: 0;
+}
+
+.has-notch .pill-side {
+  flex: none;
+  justify-content: center;
+  width: calc((var(--pill-w, var(--notch-w)) - var(--notch-w)) / 2);
+  padding: 0 6px;
+  overflow: hidden;
+}
+
+.has-notch .pill-reading:not(.moment) .pill-name {
+  display: none;
+}
+
 /* ---- a device's page ---- */
 
 /* Its icon, name, and what it is and how it's connected. */
@@ -1053,7 +1153,9 @@ html,
 
   .fill,
   .switch,
-  .switch::before {
+  .switch::before,
+  .pill-reading,
+  .pill-reading.shown {
     transition: none;
   }
 }
@@ -1082,5 +1184,11 @@ html,
 
 .window-mode .island::before,
 .window-mode .island::after {
+  display: none;
+}
+
+/* No pill in a window: no reading, and no setting for it. */
+.window-mode .pill-reading,
+.window-mode .pill-only {
   display: none;
 }

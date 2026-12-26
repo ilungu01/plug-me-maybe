@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State as TauriState, WebviewWindow};
 
 use crate::island::IslandInfo;
 use crate::model::AlertCard;
-use crate::service::{AppState, DeviceDetails, Snapshot};
+use crate::service::{AppState, DeviceDetails, Moment, Snapshot};
 use crate::settings::{self, Settings};
 use crate::windows_ui::MAIN_LABEL;
 
@@ -24,6 +24,9 @@ pub const ISLAND_COLLAPSE: &str = "island-collapse";
 pub const ISLAND_EXPAND: &str = "island-expand";
 /// Sent to one alert card with its [`AlertCard`] when its level or estimate changed.
 pub const ALERT_UPDATED: &str = "alert-updated";
+/// Sent to the island with the [`Moment`]s of a reading: the pill says each for a
+/// few seconds, one after the other. An open island ignores them.
+pub const PILL_MOMENT: &str = "pill-moment";
 
 /// *Remind me in 30 min* on an alert card, in monitor seconds.
 pub const SNOOZE_SECS: f64 = 30.0 * 60.0;
@@ -127,6 +130,26 @@ pub fn island_shrunk(app: AppHandle, window: WebviewWindow, turn: u64) {
     }
 }
 
+/// The page draws the pill `width` logical px wide now. While the window is the
+/// pill's size, only that much of it takes clicks (Windows and X11; macOS lets clicks
+/// through transparent pixels by itself).
+#[tauri::command]
+pub fn island_pill_width(app: AppHandle, window: WebviewWindow, width: f64) {
+    if window.label() == MAIN_LABEL {
+        crate::windows_ui::set_pill_width(&app, width);
+    }
+}
+
+/// Tells the island's pill what to say (see [`PILL_MOMENT`]), if there is an island.
+pub fn emit_pill_moments(app: &AppHandle, moments: &[Moment]) {
+    if app.get_webview_window(MAIN_LABEL).is_none() {
+        return;
+    }
+    if let Err(e) = app.emit_to(MAIN_LABEL, PILL_MOMENT, moments) {
+        eprintln!("window: cannot send {PILL_MOMENT}: {e}");
+    }
+}
+
 /// Pushes a fresh [`Snapshot`] to the island, if it is open. With no island there is
 /// nothing to do, so no webview is ever woken up for nothing.
 pub fn emit_devices_updated(app: &AppHandle) {
@@ -216,6 +239,7 @@ mod tests {
             ISLAND_COLLAPSE,
             ISLAND_EXPAND,
             ALERT_UPDATED,
+            PILL_MOMENT,
         ];
         for event in events {
             assert!(page.contains(&format!("'{event}'")), "event {event}");
