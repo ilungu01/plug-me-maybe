@@ -194,6 +194,13 @@ pub fn devnode_id(devinst: u32) -> Option<String> {
 
 /// A device node's property, if it is set and has the expected type.
 pub fn devnode_property(devinst: u32, key: &DEVPROPKEY, expected: DEVPROPTYPE) -> Option<Vec<u8>> {
+    devnode_property_any(devinst, key)
+        .filter(|(kind, _)| *kind == expected)
+        .map(|(_, bytes)| bytes)
+}
+
+/// A device node's property and its type, whatever the type, if it is set.
+pub fn devnode_property_any(devinst: u32, key: &DEVPROPKEY) -> Option<(DEVPROPTYPE, Vec<u8>)> {
     let mut kind: DEVPROPTYPE = 0;
     let mut size = 0u32;
     // Ask for the size first. A property that isn't set gives CR_NO_SUCH_VALUE.
@@ -209,11 +216,11 @@ pub fn devnode_property(devinst: u32, key: &DEVPROPKEY, expected: DEVPROPTYPE) -
     let cr = unsafe {
         CM_Get_DevNode_PropertyW(devinst, key, &mut kind, buffer.as_mut_ptr(), &mut size, 0)
     };
-    if cr != CR_SUCCESS || kind != expected {
+    if cr != CR_SUCCESS {
         return None;
     }
     buffer.truncate(size as usize);
-    Some(buffer)
+    Some((kind, buffer))
 }
 
 /// The result of one `DevGetObjects` call, freed on drop.
@@ -229,6 +236,12 @@ impl Objects {
         filter: &[DEVPROP_FILTER_EXPRESSION],
     ) -> Result<Self, String> {
         let requested: Vec<DEVPROPCOMPKEY> = properties.iter().map(|&k| compkey(k)).collect();
+        // No filter is a null pointer, rather than an empty slice's dangling one.
+        let filter_ptr = if filter.is_empty() {
+            std::ptr::null()
+        } else {
+            filter.as_ptr()
+        };
         let mut count = 0u32;
         let mut list: *mut DEV_OBJECT = std::ptr::null_mut();
         // SAFETY: every pointer is valid for the call (the filter's value buffers
@@ -241,7 +254,7 @@ impl Objects {
                 requested.len() as u32,
                 requested.as_ptr(),
                 filter.len() as u32,
-                filter.as_ptr(),
+                filter_ptr,
                 &mut count,
                 &mut list,
             )
@@ -346,22 +359,28 @@ pub fn object_id(object: &DEV_OBJECT) -> String {
 
 /// The property's bytes if it is present with the expected type.
 fn prop_bytes<'a>(object: &'a DEV_OBJECT, key: &DEVPROPKEY, kind: DEVPROPTYPE) -> Option<&'a [u8]> {
+    any_prop(object, key)
+        .filter(|(found, bytes)| *found == kind && !bytes.is_empty())
+        .map(|(_, bytes)| bytes)
+}
+
+/// The property and its type, whatever the type, if the object has it. An empty
+/// value (`DEVPROP_TYPE_EMPTY`, no bytes) comes back as it is.
+pub fn any_prop<'a>(object: &'a DEV_OBJECT, key: &DEVPROPKEY) -> Option<(DEVPROPTYPE, &'a [u8])> {
     if object.pProperties.is_null() {
         return None;
     }
     // SAFETY: `cPropertyCount` properties at `pProperties`, owned by the list.
     let properties =
         unsafe { std::slice::from_raw_parts(object.pProperties, object.cPropertyCount as usize) };
-    let property = properties
-        .iter()
-        .find(|p| same_key(&p.CompKey.Key, key) && p.Type == kind)?;
+    let property = properties.iter().find(|p| same_key(&p.CompKey.Key, key))?;
     if property.Buffer.is_null() || property.BufferSize == 0 {
-        return None;
+        return Some((property.Type, &[]));
     }
     // SAFETY: `BufferSize` bytes at `Buffer`, owned by the list.
-    Some(unsafe {
+    Some((property.Type, unsafe {
         std::slice::from_raw_parts(property.Buffer as *const u8, property.BufferSize as usize)
-    })
+    }))
 }
 
 pub fn u16_prop(object: &DEV_OBJECT, key: &DEVPROPKEY) -> Option<u16> {

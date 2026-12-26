@@ -24,8 +24,7 @@ export const EVENTS = Object.freeze({
  *             minutesLeft: number | null, depth: number }} DeviceView
  * @typedef {{ source: SourceKind, message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
- *             notifications: boolean, popup: boolean, macosSystemProfiler: boolean,
- *             showBuiltIn: boolean }} Settings
+ *             notifications: boolean, popup: boolean, showBuiltIn: boolean }} Settings
  * @typedef {{ mode: 'island' | 'window', hasNotch: boolean, notchW: number, notchH: number,
  *             menubarH: number, maxH: number }} IslandInfo
  * @typedef {'usb' | 'bluetooth' | 'demo'} SourceKind

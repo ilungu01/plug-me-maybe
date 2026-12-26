@@ -16,12 +16,12 @@
 //!   Only HID devices on the USB bus (`0003`) count: Bluetooth ones (`0005`) belong to
 //!   the Bluetooth source.
 
-use std::io;
 use std::path::{Path, PathBuf};
 
 use super::descriptor::top_level_usages;
 use super::{Child, PowerSupply, add_usage};
 use crate::backends::kind::HidUsage;
+use crate::backends::sysfs::{folders, is_hid_device, power_supply, read, uevent};
 
 /// Where sysfs lists USB devices, by name (`1-3.1`, `usb1`…).
 #[cfg(target_os = "linux")]
@@ -42,7 +42,7 @@ impl Extras {
         info.built_in = built_in(Path::new(DEVICES), device.busnum(), device.port_chain());
         let hid = hid(device.sysfs_path());
         for problem in &hid.problems {
-            super::list::note_once(problem);
+            crate::backends::note_once("usb", problem);
         }
         info.hid_usages = hid.usages;
         info.battery = hid.battery;
@@ -102,24 +102,15 @@ pub fn hid(device: &Path) -> Hid {
 /// A device the kernel found behind a receiver. Without its product ID or its slot it
 /// can't have a stable id, and doesn't show.
 fn child(folder: &Path, problems: &mut Vec<String>) -> Option<Child> {
-    let uevent = read(&folder.join("uevent"), "a HID device's details", problems)?;
-    let uevent = String::from_utf8_lossy(&uevent);
-    let mut child = Child::default();
-    let (mut product_id, mut slot) = (None, None);
-    // Only these keys: HID_UNIQ can hold a serial number or an address.
-    for (key, value) in uevent.lines().filter_map(|line| line.split_once('=')) {
-        match key {
-            "HID_ID" => product_id = hid_id_product(value),
-            "HID_PHYS" => slot = phys_slot(value),
-            "HID_NAME" => child.name = value.trim().to_owned(),
-            _ => {}
-        }
-    }
-    child.product_id = product_id?;
-    child.slot = slot?;
-    child.usages = usages(folder, problems);
-    child.power = power_supply(folder, problems);
-    Some(child)
+    let values = uevent(folder, &["HID_ID", "HID_PHYS", "HID_NAME"], problems)?;
+    let [id, phys, name] = <[Option<String>; 3]>::try_from(values).ok()?;
+    Some(Child {
+        product_id: hid_id_product(&id?)?,
+        slot: phys_slot(&phys?)?,
+        name: name.unwrap_or_default(),
+        usages: usages(folder, problems),
+        power: power_supply(folder, problems),
+    })
 }
 
 /// The product ID in a `HID_ID` (`0003:0000046D:00004082`).
@@ -144,99 +135,13 @@ fn usages(folder: &Path, problems: &mut Vec<String>) -> Vec<HidUsage> {
     .unwrap_or_default()
 }
 
-/// The HID device's power_supply: the first, by name, whose scope is "Device" (or
-/// that doesn't say) and whose battery is there.
-fn power_supply(folder: &Path, problems: &mut Vec<String>) -> Option<PowerSupply> {
-    folders(&folder.join("power_supply"), problems)
-        .into_iter()
-        .find_map(|(_, supply)| {
-            let mut attribute = |name: &str| {
-                read(&supply.join(name), "a battery level", problems)
-                    .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
-            };
-            if attribute("scope").is_some_and(|scope| scope != "Device")
-                || attribute("present").as_deref() == Some("0")
-            {
-                return None;
-            }
-            Some(PowerSupply {
-                online: match attribute("online").as_deref() {
-                    Some("1") => Some(true),
-                    Some("0") => Some(false),
-                    _ => None,
-                },
-                capacity: attribute("capacity")
-                    .and_then(|text| text.parse::<u32>().ok())
-                    .map(|capacity| capacity.min(100) as u8),
-                level: attribute("capacity_level").filter(|level| !level.is_empty()),
-                model_name: attribute("model_name").filter(|name| !name.is_empty()),
-            })
-        })
-}
-
 /// The USB HID device folders in `folder` (`0003:046D:C52B.0003`), by name.
 fn usb_hid_devices(folder: &Path, problems: &mut Vec<String>) -> Vec<PathBuf> {
     folders(folder, problems)
         .into_iter()
-        .filter(|(name, _)| is_usb_hid_device(name))
+        .filter(|(name, _)| is_hid_device(name, "0003"))
         .map(|(_, path)| path)
         .collect()
-}
-
-/// `BBBB:VVVV:PPPP.NNNN` on bus 0003 (USB), as the HID core names its devices.
-fn is_usb_hid_device(name: &str) -> bool {
-    let hex = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_hexdigit());
-    let mut parts = name.split(':');
-    let (Some(bus), Some(vendor), Some(rest), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    let Some((product, counter)) = rest.split_once('.') else {
-        return false;
-    };
-    bus == "0003"
-        && vendor.len() == 4
-        && product.len() == 4
-        && [vendor, product, counter].into_iter().all(hex)
-}
-
-/// The folders in `folder`, by name; none if it is gone.
-fn folders(folder: &Path, problems: &mut Vec<String>) -> Vec<(String, PathBuf)> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(e) => {
-            note(problems, "a USB device's HID devices", &e);
-            return Vec::new();
-        }
-    };
-    let mut found: Vec<(String, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        .collect();
-    found.sort();
-    found
-}
-
-/// A file's bytes; none if it can't be read.
-fn read(path: &Path, what: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
-    std::fs::read(path)
-        .inspect_err(|e| note(problems, what, e))
-        .ok()
-}
-
-/// Notes a failed read, unless the file is simply gone, has no value now (`ENODATA`,
-/// as a battery that hasn't reported yet answers) or its device left (`ENODEV`).
-fn note(problems: &mut Vec<String>, what: &str, e: &io::Error) {
-    const ENODEV: i32 = 19;
-    const ENODATA: i32 = 61;
-    let expected =
-        e.kind() == io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(ENODEV | ENODATA));
-    let message = format!("couldn't read {what} ({e})");
-    if !expected && !problems.contains(&message) {
-        problems.push(message);
-    }
 }
 
 /// What one port's `removable` attribute says about it.
@@ -289,9 +194,8 @@ fn verdict(ports: impl IntoIterator<Item = Port>) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::backends::sysfs::Fixture;
     use Port::{Fixed, Removable as Rem, Unknown};
 
     #[test]
@@ -322,49 +226,6 @@ mod tests {
         assert_eq!(parse("fixed\n"), Fixed);
         assert_eq!(parse("unknown\n"), Unknown);
         assert_eq!(parse(""), Unknown);
-    }
-
-    /// A sysfs-like folder, removed on drop.
-    struct Fixture(PathBuf);
-
-    impl Fixture {
-        fn new(name: &str, attributes: &[(&str, &str)]) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("plug-me-maybe-sysfs-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            for (device, removable) in attributes {
-                let dir = root.join(device);
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join("removable"), format!("{removable}\n")).unwrap();
-            }
-            Self(root)
-        }
-    }
-
-    impl Fixture {
-        /// A folder with these files (folders made as needed); a path ending in `/`
-        /// is an empty folder.
-        fn files(name: &str, files: &[(&str, &[u8])]) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("plug-me-maybe-hid-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            for (path, bytes) in files {
-                let path = root.join(path);
-                if path.to_string_lossy().ends_with('/') {
-                    std::fs::create_dir_all(&path).unwrap();
-                } else {
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::write(&path, bytes).unwrap();
-                }
-            }
-            Self(root)
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     const MOUSE: &[u8] = &[0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0xC0];
@@ -592,21 +453,6 @@ mod tests {
     }
 
     #[test]
-    fn hid_device_names_parse() {
-        assert!(is_usb_hid_device("0003:046D:C52B.0003"));
-        assert!(is_usb_hid_device("0003:046d:c52b.000A"));
-        assert!(is_usb_hid_device("0003:046D:C52B.10000"));
-        assert!(!is_usb_hid_device("0005:054C:0CE6.0001"), "Bluetooth");
-        assert!(!is_usb_hid_device("0018:04F3:3140.0001"), "I2C");
-        assert!(!is_usb_hid_device("hidraw"));
-        assert!(!is_usb_hid_device("power_supply"));
-        assert!(!is_usb_hid_device("0003:046D:C52B"));
-        assert!(!is_usb_hid_device("0003:046D:C52B.000X"));
-        assert!(!is_usb_hid_device("0003:46D:C52B.0003"));
-        assert!(!is_usb_hid_device("0003:046D:C52B:0003.1"));
-    }
-
-    #[test]
     fn uevent_values_parse() {
         assert_eq!(hid_id_product("0003:0000046D:00004082"), Some(0x4082));
         assert_eq!(hid_id_product("0003:0000046D:0001C52B"), None);
@@ -618,39 +464,21 @@ mod tests {
     }
 
     #[test]
-    fn only_unexpected_failures_are_noted() {
-        let mut problems = Vec::new();
-        for gone in [
-            io::Error::from(io::ErrorKind::NotFound),
-            io::Error::from_raw_os_error(19),
-            io::Error::from_raw_os_error(61),
-        ] {
-            note(&mut problems, "a battery level", &gone);
-        }
-        assert!(problems.is_empty());
-        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
-        note(&mut problems, "a HID report descriptor", &denied);
-        note(&mut problems, "a HID report descriptor", &denied);
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("couldn't read a HID report descriptor ("));
-    }
-
-    #[test]
     fn the_walk_reads_each_port_up_to_the_root_hub() {
-        let sysfs = Fixture::new(
+        let sysfs = Fixture::files(
             "walk",
             &[
                 // The root hub says nothing about the case: never asked.
-                ("usb1", "fixed"),
+                ("usb1/removable", b"fixed\n"),
                 // A built-in hub with the webcam inside and an outside port.
-                ("1-4", "fixed"),
-                ("1-4.1", "fixed"),
-                ("1-4.2", "removable"),
+                ("1-4/removable", b"fixed\n"),
+                ("1-4.1/removable", b"fixed\n"),
+                ("1-4.2/removable", b"removable\n"),
                 // A desktop that doesn't say.
-                ("1-2", "unknown"),
+                ("1-2/removable", b"unknown\n"),
                 // An external hub (no attribute on old kernels) on an outside port.
-                ("1-3", "removable"),
-                ("1-3.1", "unknown"),
+                ("1-3/removable", b"removable\n"),
+                ("1-3.1/removable", b"unknown\n"),
             ],
         );
         let dir = &sysfs.0;

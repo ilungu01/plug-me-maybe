@@ -1,9 +1,17 @@
-//! Linux: BlueZ over D-Bus (system bus, `org.bluez`).
+//! Linux: BlueZ over D-Bus (system bus, `org.bluez`), plus the kernel's batteries of
+//! Bluetooth HID devices (PLAN §4.3).
 //!
-//! - **Read:** `ObjectManager.GetManagedObjects` on `/`. Devices with
-//!   `org.bluez.Device1` (`Connected == true`) and a `org.bluez.Battery1` level.
-//!   BlueZ can also publish per-component batteries (e.g. left/right earbud) as
-//!   separate `Battery1` objects linked to their device; those become components.
+//! - **Read:** `ObjectManager.GetManagedObjects` on `/`. Every `org.bluez.Device1`
+//!   that is connected and paired (or bonded, or cable-paired), with its
+//!   `org.bluez.Battery1` level if it has one. BlueZ can also publish per-component
+//!   batteries (e.g. left/right earbud) as separate `Battery1` objects linked to their
+//!   device; those become components.
+//! - **Kind:** the device's GAP appearance, then its Class of Device, then BlueZ's
+//!   icon name, then its service UUIDs ([`super::kind`]).
+//! - **Kernel batteries:** classic Bluetooth HID devices (PlayStation and Switch
+//!   controllers, Apple Magic devices) report their level only to the kernel, as a
+//!   power_supply of their HID device (bus `0005`). A device BlueZ gives no level
+//!   takes that one, matched by the HID device's address (`HID_UNIQ`).
 //! - **Events:** `InterfacesAdded`/`InterfacesRemoved`, `PropertiesChanged` under
 //!   `/org/bluez`, and BlueZ (re)starting. A relevant signal triggers a re-read after
 //!   500 ms, so a burst of signals costs one read. The service's interval poll stays
@@ -12,9 +20,11 @@
 //! The parsing below is pure and compiled on every OS so it is tested everywhere;
 //! only the D-Bus I/O at the bottom is Linux-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use crate::model::Device;
+use super::kind::{kind_from_appearance, kind_from_label, kind_from_uuids, kinds_from_cod, uuid16};
+use super::usb::PowerSupply;
+use crate::model::{Device, Kind};
 
 pub const SOURCE: &str = "bluez";
 pub const DEVICE_IFACE: &str = "org.bluez.Device1";
@@ -28,8 +38,14 @@ pub const NOT_AVAILABLE: &str = "Bluetooth service not available";
 pub enum Prop {
     Bool(bool),
     Byte(u8),
+    /// `Appearance`.
+    U16(u16),
+    /// `Class`.
+    U32(u32),
     Str(String),
     Path(String),
+    /// `UUIDs`: the strings of an array.
+    Strs(Vec<String>),
     Other,
 }
 
@@ -54,7 +70,7 @@ fn byte_prop(props: &Props, key: &str) -> Option<u8> {
     }
 }
 
-/// Connected devices that report a battery level, from `GetManagedObjects`.
+/// Connected, paired devices, with their kind and level, from `GetManagedObjects`.
 pub fn parse_devices(objects: &Objects) -> Vec<Device> {
     // Connected devices, keyed by object path.
     let mut devices: BTreeMap<&str, Device> = BTreeMap::new();
@@ -62,7 +78,7 @@ pub fn parse_devices(objects: &Objects) -> Vec<Device> {
         let Some(device) = interfaces.get(DEVICE_IFACE) else {
             continue;
         };
-        if device.get("Connected") != Some(&Prop::Bool(true)) {
+        if device.get("Connected") != Some(&Prop::Bool(true)) || !paired(device) {
             continue;
         }
         let address = str_prop(device, "Address");
@@ -74,7 +90,10 @@ pub fn parse_devices(objects: &Objects) -> Vec<Device> {
         let battery = interfaces
             .get(BATTERY_IFACE)
             .and_then(|b| byte_prop(b, "Percentage"));
-        devices.insert(path, Device::new(id, name, battery, SOURCE));
+        devices.insert(
+            path,
+            Device::new(id, name, battery, SOURCE).kinds(kinds_of(device)),
+        );
     }
 
     // Component batteries: `Battery1` on an object of its own, linked to its device
@@ -101,10 +120,117 @@ pub fn parse_devices(objects: &Objects) -> Vec<Device> {
         }
     }
 
+    devices.into_values().collect()
+}
+
+/// Whether the device is paired, bonded or cable-paired, when BlueZ says any of these
+/// (`Bonded` exists since BlueZ 5.65; `CablePairing` covers controllers paired over
+/// USB, which are never `Paired`). A device none of them is true for only connected
+/// for a moment, as LE devices nearby do; Windows and macOS don't list those either.
+fn paired(device: &Props) -> bool {
+    let flags: Vec<bool> = ["Paired", "Bonded", "CablePairing"]
+        .iter()
+        .filter_map(|key| match device.get(*key) {
+            Some(Prop::Bool(flag)) => Some(*flag),
+            _ => None,
+        })
+        .collect();
+    flags.is_empty() || flags.contains(&true)
+}
+
+/// What the device is: its appearance (LE), then its Class of Device (classic), then
+/// BlueZ's icon name, then what its service UUIDs hint at.
+fn kinds_of(device: &Props) -> Vec<Kind> {
+    if let Some(Prop::U16(appearance)) = device.get("Appearance")
+        && let Some(kind) = kind_from_appearance(*appearance)
+    {
+        return vec![kind];
+    }
+    if let Some(Prop::U32(class)) = device.get("Class") {
+        let kinds = kinds_from_cod(*class);
+        if !kinds.is_empty() {
+            return kinds;
+        }
+    }
+    if let Some(kind) = str_prop(device, "Icon").and_then(kind_from_label) {
+        return vec![kind];
+    }
+    let uuids: Vec<u16> = match device.get("UUIDs") {
+        Some(Prop::Strs(uuids)) => uuids.iter().filter_map(|uuid| uuid16(uuid)).collect(),
+        _ => Vec::new(),
+    };
+    kind_from_uuids(&uuids).into_iter().collect()
+}
+
+/// A level the kernel reads for a Bluetooth HID device: the power_supply of its HID
+/// device, and the address in its `HID_UNIQ`, normalized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelBattery {
+    pub address: String,
+    pub power: PowerSupply,
+}
+
+/// The addresses of the rows BlueZ gives no level: the only ones the kernel's
+/// batteries are read for, since reading one may ask the device.
+pub fn without_level(devices: &[Device]) -> HashSet<String> {
     devices
-        .into_values()
-        .filter(|d| d.battery.is_some() || !d.components.is_empty())
+        .iter()
+        .filter(|d| d.battery.is_none() && d.coarse.is_none() && d.components.is_empty())
+        .map(|d| d.id.clone())
         .collect()
+}
+
+/// Gives each row without a level the kernel's, matched by address. A power_supply
+/// that says its device is off (`online` = 0) gives none.
+pub fn attach_kernel_batteries(devices: &mut [Device], batteries: &[KernelBattery]) {
+    let needing = without_level(devices);
+    for battery in batteries {
+        if battery.power.online == Some(false) || !needing.contains(&battery.address) {
+            continue;
+        }
+        let Some(device) = devices.iter_mut().find(|d| d.id == battery.address) else {
+            continue;
+        };
+        if device.battery.is_some() || device.coarse.is_some() {
+            continue; // an earlier HID device of the same address gave one
+        }
+        let (level, coarse) = battery.power.level();
+        device.battery = level;
+        device.coarse = coarse;
+    }
+}
+
+/// The batteries the kernel reads for the Bluetooth HID devices under `hid_devices`
+/// (`/sys/bus/hid/devices`) whose address is `wanted`, with the reads that failed for
+/// the log. Only `HID_UNIQ` is read before the address is known.
+#[cfg(any(target_os = "linux", test))]
+pub fn kernel_batteries(
+    hid_devices: &std::path::Path,
+    wanted: &HashSet<String>,
+) -> (Vec<KernelBattery>, Vec<String>) {
+    use super::normalize_mac;
+    use super::sysfs::{folders, is_hid_device, power_supply, uevent};
+
+    let mut problems = Vec::new();
+    let mut batteries = Vec::new();
+    if wanted.is_empty() {
+        return (batteries, problems);
+    }
+    for (name, folder) in folders(hid_devices, &mut problems) {
+        if !is_hid_device(&name, "0005") {
+            continue;
+        }
+        let address = uevent(&folder, &["HID_UNIQ"], &mut problems)
+            .and_then(|values| values.into_iter().next().flatten())
+            .and_then(|uniq| normalize_mac(&uniq));
+        let Some(address) = address.filter(|address| wanted.contains(address)) else {
+            continue;
+        };
+        if let Some(power) = power_supply(&folder, &mut problems) {
+            batteries.push(KernelBattery { address, power });
+        }
+    }
+    (batteries, problems)
 }
 
 /// "left" → "Left", "battery_case" → "Case": readable and matching the `Case`
@@ -132,8 +258,22 @@ pub enum Signal {
     BluezOwnerChanged,
 }
 
-/// Device properties whose change alters what we show.
-const DEVICE_PROPS: &[&str] = &["Connected", "Alias"];
+/// Device properties whose change alters what we show. An LE device's appearance
+/// arrives after it connects, and a device that connects first may pair a moment
+/// later: neither waits for the next poll. None of these change while idle; RSSI,
+/// which does, is never here.
+const DEVICE_PROPS: &[&str] = &[
+    "Connected",
+    "Alias",
+    "Name",
+    "Icon",
+    "Class",
+    "Appearance",
+    "Paired",
+    "Bonded",
+    "CablePairing",
+    "UUIDs",
+];
 
 pub fn triggers_reread(signal: &Signal) -> bool {
     let relevant_iface = |iface: &String| iface == DEVICE_IFACE || iface == BATTERY_IFACE;
@@ -172,13 +312,15 @@ mod dbus {
     use zbus::{Connection, MatchRule, Message, MessageStream, fdo};
 
     use super::{
-        BATTERY_IFACE, DEVICE_IFACE, NOT_AVAILABLE, Objects, Prop, Signal, parse_devices,
-        triggers_reread,
+        BATTERY_IFACE, DEVICE_IFACE, NOT_AVAILABLE, Objects, Prop, Signal, attach_kernel_batteries,
+        kernel_batteries, parse_devices, triggers_reread, without_level,
     };
-    use crate::backends::{Backend, ReadRequest, SourceRead};
+    use crate::backends::{Backend, ReadRequest, SourceRead, note_once};
     use crate::model::Device;
 
     const BLUEZ: &str = "org.bluez";
+    /// Where sysfs lists HID devices, Bluetooth ones included.
+    const HID_DEVICES: &str = "/sys/bus/hid/devices";
     /// How long to collect a burst of signals before re-reading.
     const DEBOUNCE: Duration = Duration::from_millis(500);
     /// Wait before trying to subscribe again after the bus or BlueZ went away.
@@ -242,10 +384,18 @@ mod dbus {
     impl Backend for BluezBackend {
         fn read(&self, _request: &ReadRequest) -> SourceRead {
             // Runs on its own reader thread (see Sources::read), where blocking on the
-            // async runtime is allowed.
-            tauri::async_runtime::handle()
+            // async runtime and reading sysfs are allowed.
+            let mut read: SourceRead = tauri::async_runtime::handle()
                 .block_on(self.read_async())
-                .into()
+                .into();
+            let wanted = without_level(&read.devices);
+            let (batteries, problems) =
+                kernel_batteries(std::path::Path::new(HID_DEVICES), &wanted);
+            for problem in &problems {
+                note_once("bluez", problem);
+            }
+            attach_kernel_batteries(&mut read.devices, &batteries);
+            read
         }
 
         fn subscribe(&self) -> Option<mpsc::Receiver<()>> {
@@ -285,8 +435,20 @@ mod dbus {
         match &**value {
             Value::Bool(b) => Prop::Bool(*b),
             Value::U8(n) => Prop::Byte(*n),
+            Value::U16(n) => Prop::U16(*n),
+            Value::U32(n) => Prop::U32(*n),
             Value::Str(s) => Prop::Str(s.to_string()),
             Value::ObjectPath(p) => Prop::Path(p.to_string()),
+            Value::Array(items) => Prop::Strs(
+                items
+                    .inner()
+                    .iter()
+                    .filter_map(|item| match item {
+                        Value::Str(s) => Some(s.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
             _ => Prop::Other,
         }
     }
@@ -467,13 +629,87 @@ mod tests {
     }
 
     #[test]
-    fn skips_disconnected_devices_and_devices_without_battery() {
+    fn skips_disconnected_devices_and_lists_those_without_a_battery() {
         let objects = Fixture::default()
             .device(MOUSE, "AA:BB:CC:DD:EE:01", "Old mouse", false)
             .battery(MOUSE, 40)
             .device(HEADSET, "AA:BB:CC:DD:EE:02", "Speaker", true)
             .0;
-        assert!(parse_devices(&objects).is_empty());
+        assert_eq!(
+            summary(&parse_devices(&objects)),
+            [("AA:BB:CC:DD:EE:02".into(), "Speaker".into(), None)]
+        );
+    }
+
+    #[test]
+    fn devices_that_never_paired_are_skipped() {
+        let stranger = |paired: Prop, bonded: Option<Prop>, cable: Option<Prop>| {
+            let mut props = vec![
+                ("Address", s("AA:BB:CC:DD:EE:03")),
+                ("Alias", s("Nearby")),
+                ("Connected", Prop::Bool(true)),
+                ("Paired", paired),
+            ];
+            props.extend(bonded.map(|b| ("Bonded", b)));
+            props.extend(cable.map(|c| ("CablePairing", c)));
+            let objects = Fixture::default().object(MOUSE, DEVICE_IFACE, &props).0;
+            parse_devices(&objects).len()
+        };
+        let (yes, no) = (Prop::Bool(true), Prop::Bool(false));
+        assert_eq!(stranger(no.clone(), None, None), 0, "only connected");
+        assert_eq!(stranger(no.clone(), Some(no.clone()), Some(no.clone())), 0);
+        assert_eq!(stranger(no.clone(), Some(yes.clone()), None), 1, "bonded");
+        assert_eq!(stranger(no.clone(), None, Some(yes.clone())), 1, "cable");
+        assert_eq!(stranger(yes, Some(no), None), 1, "paired");
+        // An old BlueZ that says none of them: connected is enough.
+        assert_eq!(stranger(Prop::Other, None, None), 1);
+    }
+
+    #[test]
+    fn kinds_come_from_appearance_then_class_then_icon_then_uuids() {
+        let device = |props: &[(&str, Prop)]| {
+            let mut all = vec![
+                ("Address", s("AA:BB:CC:DD:EE:01")),
+                ("Connected", Prop::Bool(true)),
+                ("Paired", Prop::Bool(true)),
+            ];
+            all.extend(props.iter().cloned());
+            let objects = Fixture::default().object(MOUSE, DEVICE_IFACE, &all).0;
+            parse_devices(&objects).remove(0).kinds
+        };
+        let a2dp = || {
+            Prop::Strs(vec![
+                "0000110b-0000-1000-8000-00805f9b34fb".into(),
+                "0000110e-0000-1000-8000-00805f9b34fb".into(),
+            ])
+        };
+        use Kind::*;
+        // An LE mouse that also claims a keyboard class: its appearance wins.
+        assert_eq!(
+            device(&[
+                ("Appearance", Prop::U16(0x03C2)),
+                ("Class", Prop::U32(0x2540))
+            ]),
+            [Mouse]
+        );
+        // An unknown appearance falls through to the class.
+        assert_eq!(
+            device(&[("Appearance", Prop::U16(0)), ("Class", Prop::U32(0x2540))]),
+            [Keyboard]
+        );
+        assert_eq!(device(&[("Class", Prop::U32(0x2580))]), [Mouse]);
+        assert_eq!(device(&[("Class", Prop::U32(0x25C0))]), [Mouse, Keyboard]);
+        assert_eq!(
+            device(&[("Class", Prop::U32(0)), ("Icon", s("audio-headphones"))]),
+            [Headphones]
+        );
+        assert_eq!(device(&[("Icon", s("input-gaming"))]), [Gamepad]);
+        assert_eq!(
+            device(&[("Icon", s("unknown")), ("UUIDs", a2dp())]),
+            [Audio]
+        );
+        assert_eq!(device(&[("UUIDs", Prop::Strs(Vec::new()))]), []);
+        assert_eq!(device(&[]), []);
     }
 
     #[test]
@@ -539,8 +775,120 @@ mod tests {
             .0;
         assert_eq!(
             summary(&parse_devices(&objects)),
-            [("AA:BB:CC:DD:EE:01".into(), "Mouse".into(), Some(100))]
+            [
+                ("AA:BB:CC:DD:EE:01".into(), "Mouse".into(), Some(100)),
+                ("AA:BB:CC:DD:EE:02".into(), "Headset".into(), None),
+            ]
         );
+    }
+
+    fn kernel(address: &str, online: Option<bool>, capacity: Option<u8>) -> KernelBattery {
+        KernelBattery {
+            address: address.into(),
+            power: PowerSupply {
+                online,
+                capacity,
+                ..PowerSupply::default()
+            },
+        }
+    }
+
+    #[test]
+    fn the_kernels_battery_fills_in_where_bluez_has_none() {
+        let mut devices = vec![
+            Device::new("AA:BB:CC:DD:EE:01", "Controller", None, SOURCE),
+            Device::new("AA:BB:CC:DD:EE:02", "Mouse", Some(40), SOURCE),
+            Device::new("AA:BB:CC:DD:EE:03", "Magic Keyboard", None, SOURCE),
+            Device::new("AA:BB:CC:DD:EE:04", "Off", None, SOURCE),
+        ];
+        assert_eq!(
+            without_level(&devices),
+            HashSet::from([
+                "AA:BB:CC:DD:EE:01".to_owned(),
+                "AA:BB:CC:DD:EE:03".into(),
+                "AA:BB:CC:DD:EE:04".into()
+            ])
+        );
+        let words = KernelBattery {
+            address: "AA:BB:CC:DD:EE:03".into(),
+            power: PowerSupply {
+                level: Some("Low".into()),
+                ..PowerSupply::default()
+            },
+        };
+        attach_kernel_batteries(
+            &mut devices,
+            &[
+                kernel("AA:BB:CC:DD:EE:01", Some(true), Some(55)),
+                // A second HID device of the same controller: the first one wins.
+                kernel("AA:BB:CC:DD:EE:01", None, Some(90)),
+                // BlueZ's level wins.
+                kernel("AA:BB:CC:DD:EE:02", None, Some(10)),
+                words,
+                kernel("AA:BB:CC:DD:EE:04", Some(false), Some(70)),
+                kernel("AA:BB:CC:DD:EE:99", None, Some(5)),
+            ],
+        );
+        let levels: Vec<_> = devices.iter().map(|d| (d.battery, d.coarse)).collect();
+        assert_eq!(
+            levels,
+            [
+                (Some(55), None),
+                (Some(40), None),
+                (None, Some(crate::model::Coarse::Low)),
+                (None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn kernel_batteries_are_read_for_the_wanted_bluetooth_hid_devices() {
+        use crate::backends::sysfs::Fixture;
+        let uevent = |uniq: &str| {
+            format!("HID_ID=0005:0000054C:00000CE6\nHID_NAME=Controller\nHID_UNIQ={uniq}\n")
+        };
+        let (controller, other, usb) = (
+            uevent("aa:bb:cc:dd:ee:01"),
+            uevent("aa:bb:cc:dd:ee:02"),
+            uevent("aa:bb:cc:dd:ee:03"),
+        );
+        let sysfs = Fixture::files(
+            "bt-hid",
+            &[
+                ("0005:054C:0CE6.0001/uevent", controller.as_bytes()),
+                (
+                    "0005:054C:0CE6.0001/power_supply/ps-controller-battery-x/capacity",
+                    b"64\n",
+                ),
+                (
+                    "0005:054C:0CE6.0001/power_supply/ps-controller-battery-x/online",
+                    b"1\n",
+                ),
+                // Not wanted: BlueZ gave it a level.
+                ("0005:05AC:0267.0002/uevent", other.as_bytes()),
+                ("0005:05AC:0267.0002/power_supply/b/capacity", b"20\n"),
+                // On USB, not Bluetooth.
+                ("0003:054C:0CE6.0003/uevent", usb.as_bytes()),
+                ("0003:054C:0CE6.0003/power_supply/c/capacity", b"30\n"),
+                // No uevent, no address.
+                ("0005:054C:0CE6.0004/power_supply/d/capacity", b"40\n"),
+            ],
+        );
+        let wanted = HashSet::from(["AA:BB:CC:DD:EE:01".to_owned(), "AA:BB:CC:DD:EE:03".into()]);
+        let (batteries, problems) = kernel_batteries(&sysfs.0, &wanted);
+        assert_eq!(
+            batteries,
+            [kernel("AA:BB:CC:DD:EE:01", Some(true), Some(64))]
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        // Nothing wanted: nothing read.
+        assert_eq!(
+            kernel_batteries(&sysfs.0, &HashSet::new()),
+            (vec![], vec![])
+        );
+        // No sysfs (another OS, a container): nothing, quietly.
+        let gone = sysfs.0.join("gone");
+        assert_eq!(kernel_batteries(&gone, &wanted), (vec![], vec![]));
     }
 
     #[test]

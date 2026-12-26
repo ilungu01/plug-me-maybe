@@ -1,20 +1,32 @@
-//! Windows: the battery level Windows itself shows in Settings → Bluetooth.
+//! Windows: the connected Bluetooth devices Settings → Bluetooth lists, with the
+//! battery level Windows itself shows there (PLAN §4.3).
 //!
-//! - **Levels:** the device property `DEVPKEY_Bluetooth_Battery` (BYTE) on present
-//!   Bluetooth device nodes (enumerators `BTHENUM`, `BTHLE`, `BTHLEDEVICE`). One
-//!   physical device has several nodes (hands-free, audio, LE services…); they are
-//!   merged by the MAC address in their instance IDs, keeping the lowest level.
-//! - **Connected or not:** the battery property keeps its last value after a device
-//!   disconnects, so devices are checked against the paired Bluetooth *association
-//!   endpoints* (`System.Devices.Aep.IsConnected`), the objects Settings lists. They
-//!   also carry the device's display name, including a rename in Settings.
+//! - **Devices and levels:** present Bluetooth device nodes (enumerators `BTHENUM`,
+//!   `BTHLE`, `BTHLEDEVICE`), with the device property `DEVPKEY_Bluetooth_Battery`
+//!   (BYTE) where there is one. One physical device has several nodes (hands-free,
+//!   audio, LE services…); they are merged by the MAC address in their instance IDs,
+//!   keeping the lowest level.
+//! - **Connected or not:** a paired device keeps its nodes while it is away, and the
+//!   battery property keeps its last value, so devices are checked against the paired
+//!   Bluetooth *association endpoints* (`System.Devices.Aep.IsConnected`), the objects
+//!   Settings lists. A device with a level is hidden only when its endpoint says it
+//!   isn't connected; a device without one is listed only when its endpoint says it
+//!   is. The endpoints also carry the device's display name, including a rename in
+//!   Settings.
+//! - **Kind:** the endpoint's GAP appearance (LE), then its Class of Device
+//!   (`Cod.Major`, `Cod.Minor`), then the device node's `DEVPKEY_Bluetooth_ClassOfDevice`.
+//! - **When the endpoints can't be read:** each node's device container answers
+//!   instead (`DEVPKEY_DeviceContainer_IsConnected`); failing that, only devices with a
+//!   level are listed, and the reading says it couldn't tell.
 //!
 //! How they're read:
-//! - **Levels:** the Configuration Manager (CfgMgr32), the long-standing device API:
+//! - **Nodes:** the Configuration Manager (CfgMgr32), the long-standing device API:
 //!   device IDs per enumerator, located (which skips devices that aren't present), then
-//!   their name and level.
+//!   their name, level and class.
 //! - **Connection state:** `DevGetObjects` (Windows 10 1809+) on the endpoints, one query
 //!   per protocol. Only paired endpoints are queried, which never starts a Bluetooth scan.
+//!   If asking for the class and appearance makes a query fail, it is asked again
+//!   without them.
 //!
 //! The first version read the nodes with one filtered `DevGetObjects` query too. On a
 //! real Windows machine that query failed with `E_INVALIDARG`, for a reason not pinned
@@ -28,10 +40,11 @@
 //! The parsing below is pure and compiled on every OS so it is tested everywhere;
 //! only the FFI at the bottom is Windows-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::kind::{kind_from_appearance, kinds_from_cod};
 use super::normalize_mac;
-use crate::model::Device;
+use crate::model::{Device, Kind};
 
 pub const SOURCE: &str = "windows";
 
@@ -44,6 +57,10 @@ pub struct Node {
     pub instance_id: String,
     pub name: Option<String>,
     pub battery: Option<u8>,
+    /// `DEVPKEY_Bluetooth_ClassOfDevice`, which a classic device's own node has.
+    pub cod: Option<u32>,
+    /// The node's device container, read only when the endpoints couldn't be.
+    pub container: Option<u128>,
 }
 
 /// A paired Bluetooth association endpoint: a device as Settings → Bluetooth lists it.
@@ -52,7 +69,110 @@ pub struct Endpoint {
     /// Normalized `AA:BB:CC:DD:EE:FF`.
     pub address: String,
     pub name: Option<String>,
-    pub connected: bool,
+    /// `System.Devices.Aep.IsConnected`; `None` when the endpoint doesn't say.
+    pub connected: Option<bool>,
+    /// The Class of Device, from `Cod.Major` and `Cod.Minor` ([`class_of_device`]).
+    pub cod: Option<u32>,
+    /// The GAP appearance (`Bluetooth.Le.Appearance`).
+    pub appearance: Option<u16>,
+}
+
+/// What says which devices are connected.
+#[derive(Debug, Clone, Copy)]
+pub enum Connections<'a> {
+    /// The paired endpoints: the normal case.
+    Endpoints(&'a [Endpoint]),
+    /// The endpoints couldn't be read: whether each device container is connected,
+    /// by container ID.
+    Containers(&'a HashMap<u128, bool>),
+    /// Neither could be read.
+    Unknown,
+}
+
+/// The `DEVPROP_TYPE_*` numbers of the integer types (`devpropdef.h`); the FFI checks
+/// them against windows-sys.
+pub mod prop_type {
+    pub const EMPTY: u32 = 0;
+    pub const SBYTE: u32 = 2;
+    pub const BYTE: u32 = 3;
+    pub const INT16: u32 = 4;
+    pub const UINT16: u32 = 5;
+    pub const INT32: u32 = 6;
+    pub const UINT32: u32 = 7;
+}
+
+/// A property of any integer type, as an unsigned number (little-endian, as Windows
+/// stores it); `None` when it is empty, negative, too short or not an integer. The
+/// class keys are documented without a type, so none is assumed.
+pub fn int_value(kind: u32, bytes: &[u8]) -> Option<u32> {
+    use prop_type::{BYTE, INT16, INT32, SBYTE, UINT16, UINT32};
+    let array = |n: usize| bytes.get(..n);
+    Some(match kind {
+        BYTE => u32::from(*bytes.first()?),
+        SBYTE => u32::try_from(i8::from_le_bytes([*bytes.first()?])).ok()?,
+        UINT16 => u32::from(u16::from_le_bytes(array(2)?.try_into().ok()?)),
+        INT16 => u32::try_from(i16::from_le_bytes(array(2)?.try_into().ok()?)).ok()?,
+        UINT32 => u32::from_le_bytes(array(4)?.try_into().ok()?),
+        INT32 => u32::try_from(i32::from_le_bytes(array(4)?.try_into().ok()?)).ok()?,
+        _ => return None,
+    })
+}
+
+/// How a raw property reads in the log: its type number and value, never a device's
+/// name or address.
+pub fn describe_int(raw: Option<(u32, &[u8])>) -> String {
+    match raw {
+        None => "missing".to_owned(),
+        Some((prop_type::EMPTY, _)) => "empty".to_owned(),
+        Some((kind, bytes)) => match int_value(kind, bytes) {
+            Some(value) => format!("{value:#x} (type {kind})"),
+            None => format!("not a number (type {kind}, {} bytes)", bytes.len()),
+        },
+    }
+}
+
+/// The Class of Device from the endpoint's major class (5 bits) and minor class
+/// (6 bits), laid out as the Bluetooth spec has it: major in bits 12–8, minor in bits
+/// 7–2. No major class, no class.
+pub fn class_of_device(major: Option<u32>, minor: Option<u32>) -> Option<u32> {
+    Some(((major? & 0x1F) << 8) | ((minor.unwrap_or(0) & 0x3F) << 2))
+}
+
+/// A `DEVPROP_TYPE_GUID` value: `Data1`, `Data2` and `Data3` little-endian, then the
+/// eight bytes of `Data4`; as `GUID::from_u128` lays it out.
+pub fn guid(bytes: &[u8]) -> Option<u128> {
+    let bytes: &[u8; 16] = bytes.get(..16)?.try_into().ok()?;
+    let data1 = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let data2 = u16::from_le_bytes([bytes[4], bytes[5]]);
+    let data3 = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let mut data4 = [0u8; 8];
+    data4.copy_from_slice(&bytes[8..]);
+    Some(
+        u128::from(data1) << 96
+            | u128::from(data2) << 80
+            | u128::from(data3) << 64
+            | u128::from(u64::from_be_bytes(data4)),
+    )
+}
+
+/// A GUID written out (`{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}`, braces optional, case
+/// ignored), as a device container's object ID is; laid out as [`guid`] does.
+pub fn guid_from_text(text: &str) -> Option<u128> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix('{')
+        .and_then(|t| t.strip_suffix('}'))
+        .unwrap_or(text);
+    let groups: Vec<&str> = text.split('-').collect();
+    let lengths: Vec<usize> = groups.iter().map(|g| g.len()).collect();
+    if lengths != [8, 4, 4, 4, 12]
+        || !groups
+            .iter()
+            .all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    u128::from_str_radix(&groups.concat(), 16).ok()
 }
 
 /// Whether an instance ID belongs to a Bluetooth device node.
@@ -110,21 +230,29 @@ fn non_empty(name: Option<&str>) -> Option<&str> {
     name.map(str::trim).filter(|n| !n.is_empty())
 }
 
-/// Merges device nodes into devices and drops the disconnected ones.
+/// Merges device nodes into devices and keeps the connected ones.
 ///
-/// `endpoints` is `None` when the connection state couldn't be read; then every
-/// device with a level is shown. A device without a matching endpoint is shown too:
-/// a device is hidden only when Windows says it isn't connected.
+/// - A device with a level is hidden only when Windows says it isn't connected: when
+///   the connection state is unknown, or its device has no endpoint, it shows.
+/// - A device without a level shows only when Windows says it is connected: every
+///   paired device has nodes, connected or not.
 ///
 /// Name: the endpoint's (what Settings shows), else the shortest node name (the
 /// device node "WH-1000XM4" rather than "WH-1000XM4 Hands-Free AG"), else the MAC.
-pub fn merge(nodes: &[Node], endpoints: Option<&[Endpoint]>) -> Vec<Device> {
+pub fn merge(nodes: &[Node], connections: Connections) -> Vec<Device> {
     #[derive(Default)]
     struct Merged<'a> {
         name: Option<&'a str>,
         battery: Option<u8>,
+        cod: Option<u32>,
+        /// What the device containers of its nodes say.
+        connected: Option<bool>,
     }
 
+    let containers = match connections {
+        Connections::Containers(containers) => Some(containers),
+        _ => None,
+    };
     let mut by_mac: BTreeMap<String, Merged> = BTreeMap::new();
     for node in nodes {
         if !is_bluetooth_node(&node.instance_id) {
@@ -142,30 +270,90 @@ pub fn merge(nodes: &[Node], endpoints: Option<&[Endpoint]>) -> Vec<Device> {
         {
             merged.name = Some(name);
         }
+        merged.cod = merged.cod.or(node.cod);
+        let said = containers
+            .zip(node.container)
+            .and_then(|(c, id)| c.get(&id).copied());
+        if let Some(said) = said {
+            merged.connected = Some(merged.connected == Some(true) || said);
+        }
     }
 
-    // MAC → (connected, display name). A dual-mode device has a classic and an LE
+    // MAC → what its endpoints say. A dual-mode device has a classic and an LE
     // endpoint with the same address: connected if either is.
-    let mut status: BTreeMap<&str, (bool, Option<&str>)> = BTreeMap::new();
-    for endpoint in endpoints.unwrap_or_default() {
-        let entry = status.entry(endpoint.address.as_str()).or_default();
-        entry.0 |= endpoint.connected;
-        entry.1 = entry.1.or(non_empty(endpoint.name.as_deref()));
+    #[derive(Default, Clone, Copy)]
+    struct Status<'a> {
+        connected: Option<bool>,
+        name: Option<&'a str>,
+        cod: Option<u32>,
+        appearance: Option<u16>,
+    }
+    let mut status: BTreeMap<&str, Status> = BTreeMap::new();
+    if let Connections::Endpoints(endpoints) = connections {
+        for endpoint in endpoints {
+            let entry = status.entry(endpoint.address.as_str()).or_default();
+            if let Some(said) = endpoint.connected {
+                entry.connected = Some(entry.connected == Some(true) || said);
+            }
+            entry.name = entry.name.or(non_empty(endpoint.name.as_deref()));
+            entry.cod = entry.cod.or(endpoint.cod);
+            entry.appearance = entry.appearance.or(endpoint.appearance);
+        }
     }
 
     by_mac
         .into_iter()
         .filter_map(|(mac, merged)| {
-            let battery = merged.battery?;
-            let (connected, endpoint_name) =
-                status.get(mac.as_str()).copied().unwrap_or((true, None));
-            if !connected {
+            let endpoint = status.get(mac.as_str()).copied().unwrap_or_default();
+            let connected = match connections {
+                Connections::Endpoints(_) => endpoint.connected,
+                Connections::Containers(_) => merged.connected,
+                Connections::Unknown => None,
+            };
+            let listed = match merged.battery {
+                Some(_) => connected != Some(false),
+                None => connected == Some(true),
+            };
+            if !listed {
                 return None;
             }
-            let name = endpoint_name.or(merged.name).unwrap_or(&mac).to_owned();
-            Some(Device::new(mac, name, Some(battery), SOURCE))
+            let name = endpoint.name.or(merged.name).unwrap_or(&mac).to_owned();
+            let kinds = kinds_of(endpoint.appearance, &[endpoint.cod, merged.cod]);
+            Some(Device::new(mac, name, merged.battery, SOURCE).kinds(kinds))
         })
         .collect()
+}
+
+/// What a device is: its appearance, else the first Class of Device that says.
+fn kinds_of(appearance: Option<u16>, cods: &[Option<u32>]) -> Vec<Kind> {
+    if let Some(kind) = appearance.and_then(kind_from_appearance) {
+        return vec![kind];
+    }
+    cods.iter()
+        .flatten()
+        .map(|&cod| kinds_from_cod(cod))
+        .find(|kinds| !kinds.is_empty())
+        .unwrap_or_default()
+}
+
+/// A log line, with counts only, when the endpoints were read but none belongs to a
+/// device with a level: their addresses should match, so a read went wrong somewhere.
+pub fn endpoint_misses(nodes: &[Node], endpoints: &[Endpoint]) -> Option<String> {
+    let with_level: BTreeSet<String> = nodes
+        .iter()
+        .filter(|node| node.battery.is_some() && is_bluetooth_node(&node.instance_id))
+        .filter_map(|node| mac_from_instance_id(&node.instance_id))
+        .collect();
+    let matched = endpoints
+        .iter()
+        .any(|endpoint| with_level.contains(&endpoint.address));
+    (!with_level.is_empty() && !matched).then(|| {
+        format!(
+            "none of the {} paired endpoints belongs to the {} devices with a level",
+            endpoints.len(),
+            with_level.len()
+        )
+    })
 }
 
 #[cfg(windows)]
@@ -173,31 +361,70 @@ pub use ffi::WindowsBackend;
 
 #[cfg(windows)]
 mod ffi {
+    use std::collections::HashMap;
     use std::sync::{Mutex, PoisonError};
 
-    use windows_sys::Win32::Devices::DeviceQuery::DevObjectTypeAEP;
+    use windows_sys::Win32::Devices::DeviceQuery::{
+        DevObjectTypeAEP, DevObjectTypeDeviceContainer,
+    };
     use windows_sys::Win32::Devices::Properties::{
-        DEVPKEY_Device_FriendlyName, DEVPKEY_NAME, DEVPROP_BOOLEAN, DEVPROP_TRUE,
-        DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_GUID, DEVPROP_TYPE_STRING,
+        DEVPKEY_Device_ContainerId, DEVPKEY_Device_FriendlyName,
+        DEVPKEY_DeviceContainer_IsConnected, DEVPKEY_NAME, DEVPROP_BOOLEAN, DEVPROP_TRUE,
+        DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_EMPTY, DEVPROP_TYPE_GUID,
+        DEVPROP_TYPE_INT16, DEVPROP_TYPE_INT32, DEVPROP_TYPE_SBYTE, DEVPROP_TYPE_STRING,
+        DEVPROP_TYPE_UINT16, DEVPROP_TYPE_UINT32,
     };
     use windows_sys::Win32::Foundation::DEVPROPKEY;
     use windows_sys::core::GUID;
 
-    use super::{ENUMERATORS, Endpoint, Node, endpoint_address, merge};
-    use crate::backends::win32::{
-        Objects, bool_prop, device_ids, devnode_property, diag_line, equals, key, locate_devnode,
-        object_id, string_prop, text,
+    use super::{
+        Connections, ENUMERATORS, Endpoint, Node, class_of_device, describe_int, endpoint_address,
+        endpoint_misses, guid, guid_from_text, int_value, merge, prop_type,
     };
-    use crate::backends::{Backend, ReadRequest, SourceRead};
+    use crate::backends::win32::{
+        Objects, any_prop, bool_prop, device_ids, devnode_property, devnode_property_any,
+        diag_line, equals, key, locate_devnode, object_id, string_prop, text,
+    };
+    use crate::backends::{Backend, ReadRequest, SourceRead, note_once};
 
     /// The level shown in Settings → Bluetooth (BYTE, percent).
     const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = key(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5, 2);
+    /// A classic device's Class of Device, on its own node.
+    const DEVPKEY_BLUETOOTH_CLASS_OF_DEVICE: DEVPROPKEY =
+        key(0x2bd67d8b_8beb_48d5_87e0_6cda3428040a, 10);
     const AEP_IS_CONNECTED: DEVPROPKEY = key(0xa35996ab_11cf_4935_8b61_a6761081ecdf, 7);
     const AEP_DEVICE_ADDRESS: DEVPROPKEY = key(0xa35996ab_11cf_4935_8b61_a6761081ecdf, 12);
     const AEP_IS_PAIRED: DEVPROPKEY = key(0xa35996ab_11cf_4935_8b61_a6761081ecdf, 16);
     const AEP_PROTOCOL_ID: DEVPROPKEY = key(0x3b2ce006_5e61_4fde_bab8_9b8aac9b26df, 5);
+    /// `System.Devices.Aep.Bluetooth.Cod.Major` and `.Minor`.
+    const AEP_COD_MAJOR: DEVPROPKEY = key(0x5fbd34cd_561a_412e_ba98_478a6b0fef1d, 2);
+    const AEP_COD_MINOR: DEVPROPKEY = key(0x5fbd34cd_561a_412e_ba98_478a6b0fef1d, 3);
+    /// `System.Devices.Aep.Bluetooth.Le.Appearance`.
+    const AEP_LE_APPEARANCE: DEVPROPKEY = key(0x995ef0b0_7eb3_4a8b_b9ce_068bb3f4af69, 1);
     const PROTOCOL_BLUETOOTH: GUID = GUID::from_u128(0xe0cbf06c_cd8b_4647_bb8a_263b43f0f974);
     const PROTOCOL_BLUETOOTH_LE: GUID = GUID::from_u128(0xbb7bb05e_5972_42b5_94fc_76eaa7084d49);
+
+    /// What the endpoint queries ask for: the first three always, the class and
+    /// appearance unless asking for them fails.
+    const ENDPOINT_KEYS: [DEVPROPKEY; 6] = [
+        AEP_DEVICE_ADDRESS,
+        AEP_IS_CONNECTED,
+        DEVPKEY_NAME,
+        AEP_COD_MAJOR,
+        AEP_COD_MINOR,
+        AEP_LE_APPEARANCE,
+    ];
+
+    // The pure half decodes integers by these numbers.
+    const _: () = assert!(
+        prop_type::EMPTY == DEVPROP_TYPE_EMPTY
+            && prop_type::SBYTE == DEVPROP_TYPE_SBYTE
+            && prop_type::BYTE == DEVPROP_TYPE_BYTE
+            && prop_type::INT16 == DEVPROP_TYPE_INT16
+            && prop_type::UINT16 == DEVPROP_TYPE_UINT16
+            && prop_type::INT32 == DEVPROP_TYPE_INT32
+            && prop_type::UINT32 == DEVPROP_TYPE_UINT32
+    );
 
     pub struct WindowsBackend {
         /// The last Bluetooth problem logged, so a lasting one is logged once.
@@ -236,7 +463,7 @@ mod ffi {
 
     impl Backend for WindowsBackend {
         fn read(&self, _request: &ReadRequest) -> SourceRead {
-            let nodes = match read_nodes() {
+            let mut nodes = match read_nodes() {
                 Ok(nodes) => nodes,
                 Err(e) => {
                     let message = format!("Couldn't read Bluetooth devices from Windows ({e})");
@@ -244,26 +471,59 @@ mod ffi {
                     return SourceRead::failed(message);
                 }
             };
-            let endpoints = match read_endpoints() {
-                Ok(endpoints) => {
+            let endpoints = read_endpoints();
+            let containers = match &endpoints {
+                Ok(_) => None,
+                Err(_) => Some(read_containers()),
+            };
+            let mut problems = Vec::new();
+            let connections = match (&endpoints, &containers) {
+                (Ok(endpoints), _) => {
                     self.report_bluetooth(None);
-                    Some(endpoints)
+                    if let Some(line) = endpoint_misses(&nodes, endpoints) {
+                        note_once("bluetooth", &line);
+                    }
+                    Connections::Endpoints(endpoints)
                 }
-                Err(e) => {
+                (Err(e), Some(Ok(containers))) => {
                     self.report_bluetooth(Some(format!(
-                        "can't tell which devices are connected ({e}); showing all"
+                        "couldn't read the paired devices ({e}); their device containers \
+                         say which are connected"
                     )));
-                    None
+                    for node in &mut nodes {
+                        node.container = container_of(&node.instance_id);
+                    }
+                    Connections::Containers(containers)
+                }
+                (Err(e), _) => {
+                    let e2 = e2_text(containers.as_ref());
+                    self.report_bluetooth(Some(format!(
+                        "can't tell which devices are connected ({e}; {e2}); listing only \
+                         those with a level"
+                    )));
+                    problems.push("Couldn't tell which Bluetooth devices are connected".to_owned());
+                    Connections::Unknown
                 }
             };
-            SourceRead::ok(merge(&nodes, endpoints.as_deref()))
+            SourceRead {
+                devices: merge(&nodes, connections),
+                problems,
+            }
         }
     }
 
-    /// Present Bluetooth device nodes with their name and battery level, from the
-    /// Configuration Manager. An enumerator that can't be listed is skipped (one that
-    /// has never had a device may not exist at all); only all of them failing is an
-    /// error.
+    /// The containers' error, for the log line.
+    fn e2_text(containers: Option<&Result<HashMap<u128, bool>, String>>) -> String {
+        match containers {
+            Some(Err(e)) => e.clone(),
+            _ => "not read".to_owned(),
+        }
+    }
+
+    /// Present Bluetooth device nodes with their name, battery level and class, from
+    /// the Configuration Manager. An enumerator that can't be listed is skipped (one
+    /// that has never had a device may not exist at all); only all of them failing is
+    /// an error.
     fn read_nodes() -> Result<Vec<Node>, String> {
         let mut nodes = Vec::new();
         let mut failures = Vec::new();
@@ -282,6 +542,16 @@ mod ffi {
     /// The node, if the device is present.
     fn present_node(instance_id: String) -> Option<Node> {
         let devinst = locate_devnode(&instance_id)?;
+        let class = devnode_property_any(devinst, &DEVPKEY_BLUETOOTH_CLASS_OF_DEVICE);
+        if let Some((kind, bytes)) = &class {
+            note_once(
+                "bluetooth",
+                &format!(
+                    "a device node's class of device: {}",
+                    describe_int(Some((*kind, bytes)))
+                ),
+            );
+        }
         Some(Node {
             // DEVPKEY_NAME is the name Device Manager shows; the friendly name is the
             // fallback in case a node doesn't report it.
@@ -293,8 +563,35 @@ mod ffi {
                 }),
             battery: devnode_property(devinst, &DEVPKEY_BLUETOOTH_BATTERY, DEVPROP_TYPE_BYTE)
                 .and_then(|bytes| bytes.first().copied()),
+            cod: class.and_then(|(kind, bytes)| int_value(kind, &bytes)),
+            container: None,
             instance_id,
         })
+    }
+
+    /// The device container the node belongs to.
+    fn container_of(instance_id: &str) -> Option<u128> {
+        let devinst = locate_devnode(instance_id)?;
+        devnode_property(devinst, &DEVPKEY_Device_ContainerId, DEVPROP_TYPE_GUID)
+            .and_then(|bytes| guid(&bytes))
+    }
+
+    /// Whether each device container is connected, by container ID: the answer when
+    /// the endpoints can't be read. Containers come from the device store, so listing
+    /// them never scans.
+    fn read_containers() -> Result<HashMap<u128, bool>, String> {
+        let objects = Objects::query(
+            DevObjectTypeDeviceContainer,
+            &[DEVPKEY_DeviceContainer_IsConnected],
+            &[],
+        )?;
+        Ok(objects
+            .iter()
+            .filter_map(|object| {
+                let id = guid_from_text(&object_id(object))?;
+                Some((id, bool_prop(object, &DEVPKEY_DeviceContainer_IsConnected)?))
+            })
+            .collect())
     }
 
     /// Paired Bluetooth (classic and LE) association endpoints. Paired only: asking
@@ -306,28 +603,52 @@ mod ffi {
     }
 
     /// The paired endpoints of one protocol. A query per protocol, rather than one
-    /// query with an OR group, keeps the filter to plain ANDed comparisons.
+    /// query with an OR group, keeps the filter to plain ANDed comparisons. The class
+    /// and appearance are only asked for, never filtered on; if asking for them fails,
+    /// the query runs again with the first three keys, as the first version had it.
     fn endpoints_of(protocol: &GUID) -> Result<Vec<Endpoint>, String> {
         let paired: DEVPROP_BOOLEAN = DEVPROP_TRUE;
         let filter = [
             equals(AEP_IS_PAIRED, DEVPROP_TYPE_BOOLEAN, &paired),
             equals(AEP_PROTOCOL_ID, DEVPROP_TYPE_GUID, protocol),
         ];
-        let objects = Objects::query(
-            DevObjectTypeAEP,
-            &[AEP_DEVICE_ADDRESS, AEP_IS_CONNECTED, DEVPKEY_NAME],
-            &filter,
-        )?;
+        let objects = match Objects::query(DevObjectTypeAEP, &ENDPOINT_KEYS, &filter) {
+            Ok(objects) => objects,
+            Err(e) => {
+                note_once(
+                    "bluetooth",
+                    &format!(
+                        "couldn't read the paired devices with their class ({e}); reading \
+                         them without it"
+                    ),
+                );
+                Objects::query(DevObjectTypeAEP, &ENDPOINT_KEYS[..3], &filter)?
+            }
+        };
         Ok(objects
             .iter()
             .filter_map(|object| {
                 let address = string_prop(object, &AEP_DEVICE_ADDRESS);
-                // An endpoint without a connection state is skipped, so its device
-                // counts as "unknown" and stays visible.
+                let major = any_prop(object, &AEP_COD_MAJOR);
+                let minor = any_prop(object, &AEP_COD_MINOR);
+                let appearance = any_prop(object, &AEP_LE_APPEARANCE);
+                if major.is_some() || minor.is_some() {
+                    note_once(
+                        "bluetooth",
+                        &format!(
+                            "a paired device's class of device: major {}, minor {}",
+                            describe_int(major),
+                            describe_int(minor)
+                        ),
+                    );
+                }
+                let number = |raw: Option<(u32, &[u8])>| raw.and_then(|(k, b)| int_value(k, b));
                 Some(Endpoint {
                     address: endpoint_address(address.as_deref(), &object_id(object))?,
                     name: string_prop(object, &DEVPKEY_NAME),
-                    connected: bool_prop(object, &AEP_IS_CONNECTED)?,
+                    connected: bool_prop(object, &AEP_IS_CONNECTED),
+                    cod: class_of_device(number(major), number(minor)),
+                    appearance: number(appearance).and_then(|a| u16::try_from(a).ok()),
                 })
             })
             .collect())
@@ -349,6 +670,7 @@ mod tests {
             instance_id: instance_id.into(),
             name: Some(name.into()),
             battery,
+            ..Node::default()
         }
     }
 
@@ -356,9 +678,12 @@ mod tests {
         Endpoint {
             address: address.into(),
             name: Some(name.into()),
-            connected,
+            connected: Some(connected),
+            ..Endpoint::default()
         }
     }
+
+    const UNKNOWN: Connections = Connections::Unknown;
 
     fn summary(devices: &[Device]) -> Vec<(String, String, Option<u8>)> {
         devices
@@ -469,7 +794,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            summary(&merge(&nodes, None)),
+            summary(&merge(&nodes, UNKNOWN)),
             [
                 ("AA:BB:CC:DD:EE:01".into(), "WH-1000XM4".into(), Some(55)),
                 ("D6:D4:C4:A1:B2:C3".into(), "MX Master 3".into(), Some(18)),
@@ -478,12 +803,31 @@ mod tests {
     }
 
     #[test]
-    fn devices_without_a_level_are_dropped() {
+    fn devices_without_a_level_need_windows_to_say_they_are_connected() {
         let nodes = [
             node(DEV, "Speaker", None),
             node(A2DP, "Speaker Avrcp Transport", None),
         ];
-        assert!(merge(&nodes, None).is_empty());
+        let listed =
+            |endpoints: &[Endpoint]| summary(&merge(&nodes, Connections::Endpoints(endpoints)));
+        let speaker = vec![(
+            "AA:BB:CC:DD:EE:01".to_owned(),
+            "Party speaker".to_owned(),
+            None,
+        )];
+        assert_eq!(
+            listed(&[endpoint("AA:BB:CC:DD:EE:01", "Party speaker", true)]),
+            speaker
+        );
+        assert!(listed(&[endpoint("AA:BB:CC:DD:EE:01", "Party speaker", false)]).is_empty());
+        // An endpoint that doesn't say, no endpoint, or no connection state at all.
+        let silent = Endpoint {
+            connected: None,
+            ..endpoint("AA:BB:CC:DD:EE:01", "Party speaker", true)
+        };
+        assert!(listed(&[silent]).is_empty());
+        assert!(listed(&[]).is_empty());
+        assert!(merge(&nodes, UNKNOWN).is_empty());
     }
 
     #[test]
@@ -496,7 +840,7 @@ mod tests {
                 Some(50),
             ),
         ];
-        assert!(merge(&nodes, None).is_empty());
+        assert!(merge(&nodes, UNKNOWN).is_empty());
     }
 
     #[test]
@@ -505,9 +849,10 @@ mod tests {
             instance_id: LE.into(),
             name: Some("   ".into()),
             battery: Some(180),
+            ..Node::default()
         }];
         assert_eq!(
-            summary(&merge(&nodes, None)),
+            summary(&merge(&nodes, UNKNOWN)),
             [(
                 "D6:D4:C4:A1:B2:C3".into(),
                 "D6:D4:C4:A1:B2:C3".into(),
@@ -527,7 +872,7 @@ mod tests {
             endpoint("D6:D4:C4:A1:B2:C3", "MX Master 3", true),
         ];
         assert_eq!(
-            summary(&merge(&nodes, Some(&endpoints))),
+            summary(&merge(&nodes, Connections::Endpoints(&endpoints))),
             [("D6:D4:C4:A1:B2:C3".into(), "MX Master 3".into(), Some(18))]
         );
     }
@@ -541,7 +886,7 @@ mod tests {
             endpoint("AA:BB:CC:DD:EE:01", "Desk headphones", true),
         ];
         assert_eq!(
-            summary(&merge(&nodes, Some(&endpoints))),
+            summary(&merge(&nodes, Connections::Endpoints(&endpoints))),
             [(
                 "AA:BB:CC:DD:EE:01".into(),
                 "Desk headphones".into(),
@@ -551,10 +896,170 @@ mod tests {
     }
 
     #[test]
-    fn devices_without_an_endpoint_are_kept() {
+    fn devices_with_a_level_and_without_an_endpoint_are_kept() {
         let nodes = [node(LE, "Mouse", Some(18))];
         let endpoints = [endpoint("11:22:33:44:55:66", "Other", false)];
-        assert_eq!(merge(&nodes, Some(&endpoints)).len(), 1);
-        assert_eq!(merge(&nodes, Some(&[])).len(), 1);
+        assert_eq!(merge(&nodes, Connections::Endpoints(&endpoints)).len(), 1);
+        assert_eq!(merge(&nodes, Connections::Endpoints(&[])).len(), 1);
+        let silent = Endpoint {
+            connected: None,
+            ..endpoint("D6:D4:C4:A1:B2:C3", "MX Master 3", false)
+        };
+        assert_eq!(
+            summary(&merge(&nodes, Connections::Endpoints(&[silent]))),
+            [("D6:D4:C4:A1:B2:C3".into(), "MX Master 3".into(), Some(18))]
+        );
+    }
+
+    #[test]
+    fn kinds_come_from_the_appearance_then_the_class_of_the_endpoint_then_the_node() {
+        let kinds = |endpoint: Endpoint, node_cod: Option<u32>| {
+            let nodes = [Node {
+                cod: node_cod,
+                ..node(DEV, "Device", None)
+            }];
+            let endpoints = [Endpoint {
+                connected: Some(true),
+                ..endpoint
+            }];
+            merge(&nodes, Connections::Endpoints(&endpoints))
+                .remove(0)
+                .kinds
+        };
+        let at = |cod: Option<u32>, appearance: Option<u16>| Endpoint {
+            address: "AA:BB:CC:DD:EE:01".into(),
+            cod,
+            appearance,
+            ..Endpoint::default()
+        };
+        use Kind::*;
+        // Major 5, minor 0x20 (a mouse) and 0x10 (a keyboard); major 4, minor 1.
+        let (mouse, keyboard, headset) = (0x0580, 0x0540, 0x0404);
+        assert_eq!(kinds(at(Some(mouse), Some(0x03C1)), None), [Keyboard]);
+        assert_eq!(kinds(at(Some(mouse), Some(0)), None), [Mouse]);
+        assert_eq!(kinds(at(Some(mouse), None), Some(keyboard)), [Mouse]);
+        // A class that says nothing falls through to the node's.
+        assert_eq!(kinds(at(Some(0), None), Some(headset)), [Headset]);
+        assert_eq!(kinds(at(None, None), Some(0x24_0404)), [Headset]);
+        assert_eq!(kinds(at(None, None), None), []);
+    }
+
+    #[test]
+    fn device_containers_answer_when_the_endpoints_cant() {
+        const HEADSET: u128 = 0x1111_2222_3333_4444_5555_6666_7777_8888;
+        const MOUSE: u128 = 0x9999_AAAA_BBBB_CCCC_DDDD_EEEE_FFFF_0000;
+        let in_container = |id: &str, battery, container| Node {
+            container,
+            ..node(id, "Device", battery)
+        };
+        let nodes = [
+            in_container(DEV, None, Some(HEADSET)),
+            in_container(A2DP, None, Some(HEADSET)),
+            in_container(LE, Some(40), Some(MOUSE)),
+        ];
+        let both = HashMap::from([(HEADSET, true), (MOUSE, true)]);
+        assert_eq!(merge(&nodes, Connections::Containers(&both)).len(), 2);
+        let away = HashMap::from([(HEADSET, false), (MOUSE, false)]);
+        assert!(merge(&nodes, Connections::Containers(&away)).is_empty());
+        // A container that doesn't say: the v1 rule for a level, hidden without one.
+        let none = HashMap::new();
+        assert_eq!(
+            summary(&merge(&nodes, Connections::Containers(&none))),
+            [("D6:D4:C4:A1:B2:C3".into(), "Device".into(), Some(40))]
+        );
+    }
+
+    #[test]
+    fn integers_of_any_type_decode() {
+        use prop_type::*;
+        assert_eq!(int_value(BYTE, &[5]), Some(5));
+        assert_eq!(int_value(SBYTE, &[5]), Some(5));
+        assert_eq!(int_value(SBYTE, &[0xFF]), None, "negative");
+        assert_eq!(int_value(UINT16, &[0x20, 0x00]), Some(0x20));
+        assert_eq!(int_value(INT16, &[0xC1, 0x03]), Some(0x03C1));
+        assert_eq!(int_value(INT16, &[0x00, 0x80]), None, "negative");
+        assert_eq!(
+            int_value(UINT32, &[0x04, 0x04, 0x24, 0x00]),
+            Some(0x24_0404)
+        );
+        assert_eq!(int_value(INT32, &[0x80, 0x05, 0, 0]), Some(0x0580));
+        assert_eq!(int_value(INT32, &[0, 0, 0, 0x80]), None, "negative");
+        assert_eq!(int_value(UINT32, &[1, 2]), None, "too short");
+        assert_eq!(int_value(EMPTY, &[]), None);
+        assert_eq!(int_value(18, &[0x41, 0]), None, "a string");
+    }
+
+    #[test]
+    fn raw_values_describe_themselves_for_the_log() {
+        use prop_type::*;
+        assert_eq!(describe_int(None), "missing");
+        assert_eq!(describe_int(Some((EMPTY, &[]))), "empty");
+        assert_eq!(describe_int(Some((UINT16, &[0x20, 0]))), "0x20 (type 5)");
+        assert_eq!(
+            describe_int(Some((18, &[0x41, 0]))),
+            "not a number (type 18, 2 bytes)"
+        );
+    }
+
+    #[test]
+    fn the_class_of_device_is_rebuilt_from_its_major_and_minor() {
+        assert_eq!(class_of_device(Some(5), Some(0x20)), Some(0x0580));
+        assert_eq!(class_of_device(Some(5), Some(0x10)), Some(0x0540));
+        assert_eq!(class_of_device(Some(4), Some(0x01)), Some(0x0404));
+        assert_eq!(class_of_device(Some(1), None), Some(0x0100));
+        // Only the bits each field has.
+        assert_eq!(class_of_device(Some(0x25), Some(0x41)), Some(0x0504));
+        assert_eq!(class_of_device(None, Some(0x20)), None);
+    }
+
+    #[test]
+    fn guids_parse_from_bytes_and_text() {
+        // {8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}
+        let bytes = [
+            0x06, 0xD2, 0x7E, 0x8C, 0x8A, 0x3F, 0x27, 0x48, 0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE,
+            0xFC, 0x6C,
+        ];
+        let id = 0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c;
+        assert_eq!(guid(&bytes), Some(id));
+        assert_eq!(guid(&bytes[..15]), None);
+        assert_eq!(
+            guid_from_text("{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}"),
+            Some(id)
+        );
+        assert_eq!(
+            guid_from_text("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"),
+            Some(id)
+        );
+        assert_eq!(
+            guid_from_text("{00000000-0000-0000-ffff-ffffffffffff}"),
+            Some(0xFFFF_FFFF_FFFF_FFFF)
+        );
+        assert_eq!(
+            guid_from_text("{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6}"),
+            None
+        );
+        assert_eq!(guid_from_text("{8C7ED2063F8A4827B3ABAE9E1FAEFC6C}"), None);
+        assert_eq!(
+            guid_from_text("{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6G}"),
+            None
+        );
+        assert_eq!(
+            guid_from_text("{+C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}"),
+            None
+        );
+        assert_eq!(guid_from_text(""), None);
+    }
+
+    #[test]
+    fn a_miss_is_logged_only_when_no_device_with_a_level_has_an_endpoint() {
+        let nodes = [node(LE, "Mouse", Some(18)), node(DEV, "Speaker", None)];
+        let other = endpoint("11:22:33:44:55:66", "Other", true);
+        let mouse = endpoint("D6:D4:C4:A1:B2:C3", "Mouse", true);
+        assert_eq!(
+            endpoint_misses(&nodes, std::slice::from_ref(&other)).as_deref(),
+            Some("none of the 1 paired endpoints belongs to the 1 devices with a level")
+        );
+        assert_eq!(endpoint_misses(&nodes, &[other.clone(), mouse]), None);
+        assert_eq!(endpoint_misses(&nodes[1..], &[other]), None, "no level");
     }
 }

@@ -1,7 +1,8 @@
 //! IOKit helpers (macOS): every IORegistry service with a given property, whatever
 //! its class, with the properties the sources read from it or its parents; one USB
-//! device's own name and port type; and the HID usages of the USB devices. Only named
-//! properties are read, never a whole property table.
+//! device's own name and port type; the HID usages of the USB devices; and the HID
+//! devices on Bluetooth. Only named properties are read, never a whole property table,
+//! and no device is opened.
 
 use std::ffi::c_void;
 
@@ -21,7 +22,8 @@ use io_kit_sys::{
     IOServiceMatching, kIORegistryIterateParents, kIORegistryIterateRecursively,
 };
 
-use crate::backends::macos::IoService;
+use crate::backends::kind::HidUsage;
+use crate::backends::macos::{BluetoothHid, IoService};
 
 /// `kIOMainPortDefault`, which is defined as `MACH_PORT_NULL`.
 const MAIN_PORT_DEFAULT: u32 = 0;
@@ -118,6 +120,47 @@ pub fn usb_entry(registry_id: u64) -> Option<UsbEntry> {
 /// registry entry ID of the USB device it belongs to (nusb's `registry_entry_id`).
 /// Nothing is opened: these are the properties macOS keeps for each HID device.
 pub fn usb_hid_usages() -> anyhow::Result<Vec<(u64, u16, u16)>> {
+    let mut found = Vec::new();
+    each_external_hid_device(|entry, transport| {
+        if transport != "USB" {
+            return;
+        }
+        let Some(device) = usb_device_above(entry) else {
+            return;
+        };
+        found.extend(
+            usage_pairs(entry)
+                .into_iter()
+                .map(|(page, usage)| (device, page, usage)),
+        );
+    })?;
+    Ok(found)
+}
+
+/// Every HID device on Bluetooth (classic or LE) that isn't built in, with its own
+/// name, its address (from it or its parents) and its top-level usages. A HID device
+/// exists only while its device is connected.
+pub fn bluetooth_hid_devices() -> anyhow::Result<Vec<BluetoothHid>> {
+    let mut found = Vec::new();
+    each_external_hid_device(|entry, transport| {
+        if !matches!(transport, "Bluetooth" | "BluetoothLowEnergy") {
+            return;
+        }
+        found.push(BluetoothHid {
+            // Its own name only: a parent's would be the Bluetooth controller's.
+            product: property_of(entry, "Product").and_then(string),
+            address: search(entry, "DeviceAddress").and_then(string),
+            usages: usage_pairs(entry)
+                .into_iter()
+                .map(|(page, usage)| HidUsage::new(page, usage))
+                .collect(),
+        });
+    })?;
+    Ok(found)
+}
+
+/// Calls `visit` with every HID device that isn't built in, and its `Transport`.
+fn each_external_hid_device(mut visit: impl FnMut(&IoObject, &str)) -> anyhow::Result<()> {
     // SAFETY: a NUL-terminated class name; the result is +1 or null.
     let matching = unsafe { IOServiceMatching(c"IOHIDDevice".as_ptr()) };
     anyhow::ensure!(!matching.is_null(), "IOServiceMatching failed");
@@ -131,7 +174,6 @@ pub fn usb_hid_usages() -> anyhow::Result<Vec<(u64, u16, u16)>> {
         "IOServiceGetMatchingServices failed: 0x{result:08X}"
     );
     let iterator = IoObject(iterator);
-    let mut found = Vec::new();
     loop {
         // SAFETY: a valid iterator; each returned entry is ours to release.
         let entry = unsafe { IOIteratorNext(iterator.0) };
@@ -139,21 +181,14 @@ pub fn usb_hid_usages() -> anyhow::Result<Vec<(u64, u16, u16)>> {
             break;
         }
         let entry = IoObject(entry);
-        let built_in = property_of(&entry, "Built-In").and_then(boolean);
-        let transport = property_of(&entry, "Transport").and_then(string);
-        if built_in == Some(true) || transport.as_deref() != Some("USB") {
+        if property_of(&entry, "Built-In").and_then(boolean) == Some(true) {
             continue;
         }
-        let Some(device) = usb_device_above(&entry) else {
-            continue;
-        };
-        found.extend(
-            usage_pairs(&entry)
-                .into_iter()
-                .map(|(page, usage)| (device, page, usage)),
-        );
+        if let Some(transport) = property_of(&entry, "Transport").and_then(string) {
+            visit(&entry, &transport);
+        }
     }
-    Ok(found)
+    Ok(())
 }
 
 /// The registry entry ID of the USB device a HID device belongs to: on a composite
@@ -299,6 +334,14 @@ mod tests {
         // every usage belongs to a USB device.
         let usages = usb_hid_usages().expect("IOKit query");
         assert!(usages.iter().all(|&(device, _, _)| device != 0));
+    }
+
+    #[test]
+    fn bluetooth_hid_devices_read_without_opening_anything() {
+        // Read-only, like the listing; whatever is connected, the query works. Nothing
+        // about the devices is printed.
+        let devices = bluetooth_hid_devices().expect("IOKit query");
+        assert!(devices.iter().all(|d| d.usages.len() < 1000));
     }
 
     #[test]

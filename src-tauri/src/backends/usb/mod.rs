@@ -75,6 +75,7 @@ pub struct Child {
 }
 
 /// A power_supply the kernel made for a HID device (scope "Device"), as sysfs gives it.
+/// The Bluetooth source reads them too, for Bluetooth HID devices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PowerSupply {
     /// `online`: whether the device is on. A receiver's child stays in sysfs while it
@@ -86,6 +87,25 @@ pub struct PowerSupply {
     pub level: Option<String>,
     /// `model_name`.
     pub model_name: Option<String>,
+}
+
+impl PowerSupply {
+    /// Its level: `capacity` in %, or else its `capacity_level` word. "Unknown", or
+    /// nothing, gives no level.
+    pub fn level(&self) -> (Option<u8>, Option<Coarse>) {
+        if let Some(capacity) = self.capacity {
+            return (Some(capacity.min(100)), None);
+        }
+        let coarse = match self.level.as_deref().map(str::trim) {
+            Some("Critical") => Some(Coarse::Critical),
+            Some("Low") => Some(Coarse::Low),
+            Some("Normal") => Some(Coarse::Normal),
+            Some("High") => Some(Coarse::High),
+            Some("Full") => Some(Coarse::Full),
+            _ => None,
+        };
+        (None, coarse)
+    }
 }
 
 /// The rows of the listed devices, in listing order, each receiver followed by the
@@ -138,11 +158,11 @@ fn row(info: &UsbInfo, id: &str) -> Device {
     };
     let name = product.map_or_else(|| fallback_name(info, &kinds), str::to_owned);
     // A battery whose device is off (`online` = 0) has no level worth showing.
-    let battery = info
+    let (battery, coarse) = info
         .battery
         .as_ref()
-        .filter(|power| power.online != Some(false));
-    let (battery, coarse) = level(battery);
+        .filter(|power| power.online != Some(false))
+        .map_or((None, None), PowerSupply::level);
     let mut device = Device::new(id, name, battery, SOURCE).usb().kinds(kinds);
     if receiver {
         device = device.receiver();
@@ -161,7 +181,7 @@ fn child_row(child: &Child, id: String, receiver_id: &str) -> Option<Device> {
     if power.online != Some(true) {
         return None;
     }
-    let (battery, coarse) = level(Some(power));
+    let (battery, coarse) = power.level();
     let mut device = Device::new(id, child_name(child), battery, SOURCE)
         .usb()
         .kinds(kinds_from_hid_usages(&child.usages))
@@ -196,26 +216,6 @@ fn child_name(child: &Child) -> String {
         _ if name.is_empty() => "Wireless device".to_owned(),
         _ => name.to_owned(),
     }
-}
-
-/// A power_supply's level: `capacity` in %, or else its `capacity_level` word.
-/// "Unknown", or nothing, gives no level.
-fn level(power: Option<&PowerSupply>) -> (Option<u8>, Option<Coarse>) {
-    let Some(power) = power else {
-        return (None, None);
-    };
-    if let Some(capacity) = power.capacity {
-        return (Some(capacity.min(100)), None);
-    }
-    let coarse = match power.level.as_deref().map(str::trim) {
-        Some("Critical") => Some(Coarse::Critical),
-        Some("Low") => Some(Coarse::Low),
-        Some("Normal") => Some(Coarse::Normal),
-        Some("High") => Some(Coarse::High),
-        Some("Full") => Some(Coarse::Full),
-        _ => None,
-    };
-    (None, coarse)
 }
 
 /// Whether the product string calls the device a receiver (PLAN §4.2): one of the
@@ -931,7 +931,7 @@ mod tests {
             (power(Some(true), None, None), None, None),
         ];
         for (supply, battery, coarse) in cases {
-            assert_eq!(level(Some(supply)), (*battery, *coarse), "{supply:?}");
+            assert_eq!(supply.level(), (*battery, *coarse), "{supply:?}");
             let mut receiver = usb(0x046D, 0xC52B, "USB Receiver", &[2]);
             receiver.children = vec![child(1, 0x4082, "Mouse", Some(supply.clone()))];
             let mouse = &devices(&[receiver], false)[1];

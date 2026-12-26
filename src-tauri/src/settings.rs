@@ -35,9 +35,6 @@ pub struct Settings {
     pub notifications: bool,
     /// Show the on-screen card for critical alerts.
     pub popup: bool,
-    /// macOS only: read AirPods/Beats levels with the (expensive, rate-limited)
-    /// `system_profiler` call.
-    pub macos_system_profiler: bool,
     /// List built-in devices too (a laptop's own camera, keyboard…).
     pub show_built_in: bool,
 }
@@ -50,7 +47,6 @@ impl Default for Settings {
             interval_secs: 120,
             notifications: true,
             popup: true,
-            macos_system_profiler: true,
             show_built_in: false,
         }
     }
@@ -84,7 +80,6 @@ impl Settings {
             interval_secs,
             notifications: flag("notifications", d.notifications),
             popup: flag("popup", d.popup),
-            macos_system_profiler: flag("macosSystemProfiler", d.macos_system_profiler),
             show_built_in: flag("showBuiltIn", d.show_built_in),
         }
     }
@@ -189,7 +184,7 @@ mod tests {
         assert_eq!(s.low_threshold, 20);
         assert_eq!(s.critical_threshold, 10);
         assert_eq!(s.interval_secs, 120);
-        assert!(s.notifications && s.popup && s.macos_system_profiler);
+        assert!(s.notifications && s.popup);
         assert!(!s.show_built_in);
         assert_eq!(
             s.thresholds(),
@@ -223,7 +218,6 @@ mod tests {
                 "intervalSecs": 120,
                 "notifications": true,
                 "popup": true,
-                "macosSystemProfiler": true,
                 "showBuiltIn": false,
             })
         );
@@ -237,7 +231,6 @@ mod tests {
             interval_secs: 300,
             notifications: false,
             popup: true,
-            macos_system_profiler: false,
             show_built_in: true,
         };
         let json = serde_json::to_string(&s).unwrap();
@@ -324,7 +317,6 @@ mod tests {
             interval_secs: 60,
             notifications: false,
             popup: false,
-            macos_system_profiler: true,
             show_built_in: true,
         };
         save(&path, &s).unwrap();

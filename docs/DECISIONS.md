@@ -1298,3 +1298,114 @@ button, ⌘W / Ctrl+W or the OS close it completely" in *The island stays as a p
   - on Linux, a Unifying or Lightspeed receiver's devices appearing and going with `online`,
     their names and levels, and a headset dongle's battery;
   - on Windows, a game controller as "game controller" (the HID usage join).
+
+## Device list, phase 8: Bluetooth devices
+- **What it adds:** every connected Bluetooth device on each OS, with a level or without, and
+  its kind; the batteries the Linux kernel reads for Bluetooth HID devices. The macOS
+  *Read headphone and AirPods levels* setting is gone, as agreed (§10).
+- **Kind tables** (`kind.rs`), from §4.3: Class of Device, GAP Appearance, BlueZ's icon names,
+  CoreBluetooth's `bt_type_*` keys and the 16-bit service UUIDs (`uuid16` reads the SIG's
+  128-bit form). A combo peripheral is a keyboard and a mouse; imaging devices take every flag
+  they set.
+  - Addition: `bt_type_generic_phone` → phone and `bt_type_generic_computer` → computer. macOS
+    shows them as "Phone" and "Computer", and §4.3's list has only the specific phones and
+    computers.
+  - Deviation: the HID UUIDs (0x1124, 0x1812) give no kind. They say "input device", and there
+    is no kind that general; the audio ones do: Headset and Hands-Free → headset, an audio sink
+    → audio.
+- **Linux** (`linux.rs`):
+  - Every connected device is listed, with `Paired`, `Bonded` or `CablePairing` true when BlueZ
+    says any of them (a BlueZ that says none: connected is enough). Kind: appearance, class,
+    icon, UUIDs, the first that says. `DEVICE_PROPS` has §4.3's eight more.
+  - `Prop` gained `U16`, `U32` and `Strs`. `Strs` keeps an array's strings only; a byte array
+    (`AdvertisingFlags`) reads as an empty list, which nothing reads.
+  - Kernel batteries: `/sys/bus/hid/devices/0005:*`, only for the rows BlueZ gives no level, so
+    the power_supply files are read only when needed. `HID_UNIQ` is the only `uevent` key read,
+    and only to match the address; it is never logged. A power_supply whose `online` is 0 gives
+    none; of two HID devices of one address, the first by name gives the level. The read runs
+    on the reader thread after the D-Bus call. Failed reads log once (`bluez: …`), without
+    paths.
+  - Shared: the sysfs helpers moved from `usb/linux.rs` to `backends/sysfs.rs` (folders, files,
+    `uevent`, power_supply, the HID device name check), and the level became
+    `PowerSupply::level`. The once-per-message log moved from `usb/list.rs` to `backends/mod.rs`
+    (`note_once(source, message)`), so every source logs the same way.
+- **Windows** (`windows.rs`):
+  - The listing rule, as §4.3: a device with a level hides only when its endpoint says it isn't
+    connected; one without shows only when its endpoint says it is. An endpoint without
+    IsConnected now still gives its name and kind (v1 skipped it, which also meant "unknown").
+  - Kind: the endpoint's appearance, then its class (`(major << 8) | (minor << 2)`), then the
+    node's `DEVPKEY_Bluetooth_ClassOfDevice`; a class that gives no kind falls through to the
+    next. The keys are only requested; if that query fails, it runs again with the first three.
+    Integers are read whatever their type (`int_value`, pure); the FFI checks the type numbers
+    against windows-sys at compile time.
+  - When the endpoints can't be read, each node's container ID is read and one
+    `DevObjectTypeDeviceContainer` query says which containers are connected (`guid_from_text`
+    reads their `{GUID}` ids). If that fails too, only devices with a level show, and the
+    reading says "Couldn't tell which Bluetooth devices are connected". Which step answered is
+    logged as a `bluetooth:` line when it changes.
+  - `Objects::query` passes a null filter when there is none, as the container query needs.
+    `guid()` moved here from `usb/windows.rs`, beside `guid_from_text`.
+  - Logs for VERIFY: each distinct raw Cod.Major/Cod.Minor pair and ClassOfDevice value, with
+    its type number, once (not just the first); and the endpoint miss, with counts only.
+- **macOS** (`macos.rs`, `iokit.rs`):
+  - IOKit: every IOHIDDevice whose `Transport` is Bluetooth or BluetoothLowEnergy, not built in,
+    with its own `Product` (a parent's could be an Intel Mac's USB Bluetooth controller), its
+    `DeviceAddress` (from it or its parents, as the battery match reads it) and its usages. It
+    adds kinds to the battery services and lists the devices that report no level. It shares
+    the IOHIDDevice walk with the USB usages query.
+  - The profiler lists every connected device, parses `device_minorType` and never reads
+    `device_rssi`. It runs when the last run is 60 s old, on *Refresh now* and when the island
+    opens (that already refreshes). A failure is logged once and cached: until a run works, the
+    reading says "Couldn't read Bluetooth audio devices", and IOKit's devices still show.
+  - `CBLocalizable.loctable` is read once per run with core-foundation and inverted: English
+    first, then the other languages by code, names lowercased, the first key keeps a name.
+    Across the 41 languages, six names belong to two keys: headphones/headset (twice),
+    display/video display (twice) and gamepad/toy controller, which give alike kinds, and
+    laptop/wearable computer: in that one language a laptop's type reads as a wearable
+    computer, which has no kind. The English names are the fallback table, and a regular test
+    checks that they agree with the file.
+  - Deviation: when IOKit and the profiler both know a device, the profiler's name wins (the
+    one System Settings shows, a rename included), as Settings' names do on Windows and
+    BlueZ's alias on Linux, and as the user asked ("name the same as OS sees"). IOKit's main
+    level still wins, and the profiler's components and type are added.
+  - Deviation: an IOKit failure no longer empties the source: the reading says so and keeps the
+    profiler's devices (v1 failed the whole source).
+  - A profiler device with neither an address nor a name is skipped (it has nothing to be known
+    by).
+  - Not done: the optional IOKit matching notification. A new HID device shows at the next
+    poll, at *Refresh now* or when the island opens, like the audio devices.
+  - **Why not IOBluetooth**, from research and not reproduced: `pairedDevices` misses BLE-only
+    devices on some macOS versions, and `isConnected` is reported to be unreliable; under
+    `cargo run` the terminal is the responsible process, it has no Bluetooth usage string, and
+    macOS kills the process. If it's ever needed: `objc2-io-bluetooth` 0.3.2 with minimal
+    features; a `src-tauri/Info.plist` with `NSBluetoothAlwaysUsageDescription` (Tauri embeds it
+    in dev binaries and merges it into the bundle; not `-sectcreate`); call it only when
+    `CBManager.authorization` is AllowedAlways (or, in the bundled app, on purpose when it is
+    NotDetermined, to raise the prompt); never call `name()` (the binding's return type is
+    non-optional, so a nil name panics); and expect a new prompt after every ad-hoc-signed
+    update.
+- **Settings:** `macosSystemProfiler` is gone from `Settings`, `ReadRequest`, the service, the
+  island's form and the typedef. An old settings file's key is ignored on load and dropped at
+  the next save. README and PERFORMANCE.md still mention the setting and the 10-minute run;
+  they change with the other docs in phase 9.
+- **The demo** already has Bluetooth devices without a level (the speaker) and with kinds, so
+  it is unchanged.
+- **Resolved VERIFY:**
+  - CoreBluetooth's table loads with core-foundation on this Mac (macOS 26.6.2), and its English
+    names match the fallback; "Clavier" reads as a keyboard.
+  - The IOKit Bluetooth HID query runs read-only (a regular test); its results aren't printed.
+- **Checks:**
+  - fmt and clippy (`-D warnings`); 337 tests passed (2 ignored); the Windows and Linux check
+    scripts.
+  - The two ignored tests ran here (read-only) and passed: `system_profiler` ran and its output
+    parsed (it wasn't printed); the USB listing worked.
+  - The debug app ran in demo mode for 12 s with an empty log.
+- **Still to VERIFY**, with docs/TESTING.md:
+  - Windows: the raw class values in the log (Cod.Minor as the 6-bit minor), that endpoints
+    match the devices with a level, and the container fallback reporting Connected;
+  - macOS: that BLE HID entries carry `DeviceAddress` (one row, not two), and the kinds on a Mac
+    set to another language;
+  - Linux: the paired filter, kinds, and the kernel batteries of PlayStation, Switch and Magic
+    devices;
+  - still from earlier phases: the hedgehog-case checklist on Windows, the G502 as "mouse" on
+    macOS, the Linux receiver checks, and a Windows game controller as "game controller".

@@ -95,22 +95,6 @@ fn list() -> Result<Vec<UsbInfo>, nusb::Error> {
         .collect())
 }
 
-/// Logs a failed extra once per distinct message for the whole run: the extras are
-/// best effort, and the device still shows with what was read (PLAN §3.2). Messages
-/// never name a path, a serial number or an address.
-pub(super) fn note_once(message: &str) {
-    static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
-    if noted.iter().any(|seen| seen == message) {
-        return;
-    }
-    noted.push(message.to_owned());
-    #[cfg(windows)]
-    crate::backends::win32::diag_line(&format!("usb: {message}"));
-    #[cfg(not(windows))]
-    eprintln!("usb: {message}");
-}
-
 /// What nusb says about a device. Only the product string it already has: asking the
 /// device for strings would open it.
 fn info(device: &DeviceInfo) -> UsbInfo {

@@ -91,13 +91,23 @@ Terminal in System Settings → Notifications.
       `upower -d` lists it) shows the level on its own row. With the headset off, the dongle
       stays, without a level.
 - [ ] A device with a battery that is connected over Bluetooth doesn't get a level from this
-      section (that's the Bluetooth section's, in a later phase).
+      section: it is listed in the Bluetooth section (next).
 
 ## Linux (BlueZ), without `--demo`
 - [ ] A connected BLE device that shows a battery % in the desktop's Bluetooth settings appears
       in the tray and the window, named by its alias.
+- [ ] Every connected, paired device appears, with a level or without (a speaker, headphones that
+      report none), with its kind: "mouse", "keyboard", "headphones", "speaker", "game
+      controller"… A device BlueZ gives no class or appearance for shows no kind.
+- [ ] A device that is nearby but not paired doesn't appear, even while it is connected for a
+      moment (e.g. `bluetoothctl info` shows `Connected: yes` and `Paired: no`).
+- [ ] A PlayStation or Switch controller, or an Apple Magic device, on classic Bluetooth shows the
+      level the kernel reads for it (the one `upower -d` shows), although BlueZ reports none. A
+      controller paired over its USB cable (`CablePairing`) is listed too.
 - [ ] Disconnecting it removes it within about a second, without waiting for the interval.
       Reconnecting brings it back.
+- [ ] Pairing a new device while the app runs: it appears as soon as it is paired and connected,
+      with its kind once BlueZ knows it, without *Refresh now*.
 - [ ] `sudo systemctl stop bluetooth`: the tray and window say "Bluetooth service not available".
       `sudo systemctl start bluetooth`: devices come back on their own.
 - [ ] Earbuds with per-bud batteries (if BlueZ publishes them) show Left/Right/Case in the
@@ -109,10 +119,26 @@ Terminal in System Settings → Notifications.
 - [ ] Renaming a device in Settings shows the new name after *Refresh now*.
 - [ ] Turn a device off (or disconnect it in Settings): it disappears after *Refresh now*. Turn it
       on again: it comes back.
+- [ ] Every connected device appears, with a level or without (a speaker, headphones or a game
+      controller that Settings shows no % for), with its kind: "mouse", "keyboard", "headset",
+      "speaker", "game controller"… A paired device that is off or away doesn't appear.
 - [ ] Turning Bluetooth off in Settings: no error, the list just empties.
 - [ ] *Refresh now* feels instant (the read takes milliseconds; a pause of seconds would mean
       Windows is scanning, which it must not).
 - [ ] No console window ever flashes.
+- [ ] **VERIFY** The diagnostics log (`%TEMP%\plug-me-maybe-hedgehog-case.log`) has
+      `bluetooth: a paired device's class of device: major …, minor …` and
+      `bluetooth: a device node's class of device: …` lines, one per distinct value, with no names
+      or addresses. Send them: a mouse should read major `0x5` and minor `0x20`, a keyboard minor
+      `0x10`, a headset major `0x4` and minor `0x1`, and the node's value the whole class (a
+      mouse's ends in `580`). The kinds in the window should match.
+- [ ] **VERIFY** The log has no line `none of the … paired endpoints belongs to the … devices
+      with a level`. If it has one, a device with a level never hides when it disconnects: send the
+      line.
+- [ ] **VERIFY** If the log says `couldn't read the paired devices (…); their device containers say
+      which are connected`, the list still matches Settings. If it says `can't tell which devices
+      are connected`, the window says "Couldn't tell which Bluetooth devices are connected" and
+      only devices with a level are listed.
 
 ## Windows: the hedgehog-case flow (HyperX dongle)
 Every build logs the flow to `%TEMP%\plug-me-maybe-hedgehog-case.log` (open it with Win+R), one
@@ -149,13 +175,21 @@ dongle.
 ## macOS, without `--demo`
 - [ ] A Magic Mouse / Keyboard / Trackpad (or another mouse or keyboard that macOS shows a battery
       for) appears with the same % as in the menu bar's Bluetooth menu.
+- [ ] Every connected device in System Settings → Bluetooth appears, with a level or without (a
+      speaker, headphones without a level, a game controller), with its kind, under the name
+      System Settings shows. Rename one there: the new name shows after **Refresh now**.
+- [ ] A Bluetooth keyboard, mouse or game controller that macOS shows no battery for appears with
+      its kind right after launch.
 - [ ] AirPods (or Beats) appear with Left / Right / Case in the window's detail line. The tray
       shows the lower earbud, not the case.
 - [ ] Put the AirPods in their case and close it, then **Refresh now**: they disappear. Without
-      **Refresh now** they disappear within 10 minutes.
-- [ ] Turn off "Read headphone and AirPods levels" in Settings: AirPods disappear at once and the Magic
-      devices stay. Turn it back on: AirPods come back at once.
-- [ ] Activity Monitor: no `system_profiler` process lingers, and the app idles at 0 % CPU.
+      **Refresh now** they disappear within the check interval set in Settings (at least a minute).
+- [ ] Settings no longer has a "Read headphone and AirPods levels" switch.
+- [ ] **VERIFY** With the Mac set to another language (System Settings → General → Language &
+      Region; restart the app), the kinds still show ("keyboard", "headphones"…).
+- [ ] **VERIFY** A Bluetooth LE mouse or keyboard appears once, not twice.
+- [ ] Activity Monitor: no `system_profiler` process lingers (it runs at most once a minute, for
+      about a second), and the app otherwise idles at 0 % CPU.
 
 ## Polish
 - [ ] Tray → **Start at login**: the box ticks, and the OS lists the app (macOS: System Settings →

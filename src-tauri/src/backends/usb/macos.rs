@@ -38,7 +38,6 @@ mod ffi {
 
     use nusb::{DeviceInfo, MaybeFuture, UsbControllerType};
 
-    use super::super::list::note_once;
     use super::super::{UsbInfo, add_usage};
     use super::verdict;
     use crate::backends::iokit;
@@ -72,7 +71,9 @@ mod ffi {
                         );
                     }
                 }
-                Err(e) => note_once(&format!("couldn't read HID usages ({e})")),
+                Err(e) => {
+                    crate::backends::note_once("usb", &format!("couldn't read HID usages ({e})"));
+                }
             }
             Self {
                 virtual_buses,

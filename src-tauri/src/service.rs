@@ -218,7 +218,6 @@ impl AppState {
         let settings = &self.lock().settings;
         ReadRequest {
             user: self.user_refresh.swap(false, Ordering::Relaxed),
-            system_profiler: settings.macos_system_profiler,
             show_built_in: settings.show_built_in,
         }
     }

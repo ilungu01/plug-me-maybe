@@ -46,7 +46,6 @@ const els = {
   form: /** @type {HTMLFormElement} */ ($('settings')),
   settingsError: $('settings-error'),
   settingsSaved: $('settings-saved'),
-  macosOnly: $('macos-only'),
   rowTemplate: /** @type {HTMLTemplateElement} */ ($('device-row')),
 };
 
@@ -259,7 +258,6 @@ const NUMBER_FIELDS = /** @type {const} */ (['lowThreshold', 'criticalThreshold'
 const FLAG_FIELDS = /** @type {const} */ ([
   'notifications',
   'popup',
-  'macosSystemProfiler',
   'showBuiltIn',
 ]);
 
@@ -672,7 +670,6 @@ async function init() {
   const snapshot = await api.getState();
   setMode(snapshot.island);
   saved = snapshot.settings;
-  els.macosOnly.hidden = snapshot.platform !== 'macos';
   fillForm(snapshot.settings);
   render(snapshot);
   // Into the island, so Tab starts at its header and screen readers land in it.

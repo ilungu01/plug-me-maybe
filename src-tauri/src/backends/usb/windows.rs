@@ -13,6 +13,8 @@
 use std::collections::HashSet;
 
 use super::short_hash;
+#[cfg(any(windows, test))]
+use crate::backends::windows::guid;
 
 /// The local machine's container ID, in the layout of `GUID::from_u128`.
 const LOCAL_MACHINE: u128 = 0x0000_0000_0000_0000_FFFF_FFFF_FFFF_FFFF;
@@ -24,23 +26,6 @@ fn verdict(
     container: impl FnOnce() -> Option<u128>,
 ) -> Option<bool> {
     in_local_machine.or_else(|| container().map(|id| id == LOCAL_MACHINE))
-}
-
-/// A `DEVPROP_TYPE_GUID` value: `Data1`, `Data2` and `Data3` little-endian, then the
-/// eight bytes of `Data4`; as `GUID::from_u128` lays it out.
-fn guid(bytes: &[u8]) -> Option<u128> {
-    let bytes: &[u8; 16] = bytes.get(..16)?.try_into().ok()?;
-    let data1 = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    let data2 = u16::from_le_bytes([bytes[4], bytes[5]]);
-    let data3 = u16::from_le_bytes([bytes[6], bytes[7]]);
-    let mut data4 = [0u8; 8];
-    data4.copy_from_slice(&bytes[8..]);
-    Some(
-        u128::from(data1) << 96
-            | u128::from(data2) << 80
-            | u128::from(data3) << 64
-            | u128::from(u64::from_be_bytes(data4)),
-    )
 }
 
 /// Where the device is when nusb has no port chain: `x<hash of the hub's instance
@@ -89,7 +74,6 @@ mod ffi {
     };
     use windows_sys::Win32::Foundation::DEVPROPKEY;
 
-    use super::super::list::note_once;
     use super::super::{UsbInfo, add_usage};
     use super::{fallback_location, first_listed, guid, verdict};
     use crate::backends::kind::HidUsage;
@@ -116,7 +100,7 @@ mod ffi {
                 .map(|device| device.instance_id().to_string_lossy().to_uppercase())
                 .collect();
             let usages = hid_usages(&ids).unwrap_or_else(|e| {
-                note_once(&format!("couldn't read HID usages ({e})"));
+                crate::backends::note_once("usb", &format!("couldn't read HID usages ({e})"));
                 HashMap::new()
             });
             Self { usages }
@@ -213,18 +197,11 @@ mod tests {
     }
 
     #[test]
-    fn guids_parse_in_windows_layout() {
+    fn the_local_machines_container_id_reads_as_its_constant() {
         // {00000000-0000-0000-FFFF-FFFFFFFFFFFF}
         let mut local = [0u8; 16];
         local[8..].fill(0xFF);
         assert_eq!(guid(&local), Some(LOCAL_MACHINE));
-        // {8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}
-        let bytes = [
-            0x06, 0xD2, 0x7E, 0x8C, 0x8A, 0x3F, 0x27, 0x48, 0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE,
-            0xFC, 0x6C,
-        ];
-        assert_eq!(guid(&bytes), Some(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c));
-        assert_eq!(guid(&bytes[..15]), None);
     }
 
     #[test]

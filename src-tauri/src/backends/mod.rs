@@ -23,12 +23,14 @@ pub mod kind;
 pub mod linux;
 pub mod macos;
 pub mod merge;
+#[cfg(any(target_os = "linux", test))]
+mod sysfs;
 pub mod usb;
 #[cfg(windows)]
 mod win32;
 pub mod windows;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -41,8 +43,6 @@ pub struct ReadRequest {
     /// The user asked for it (*Refresh now*): a backend may do now the expensive
     /// work it otherwise rate-limits.
     pub user: bool,
-    /// macOS: whether `system_profiler` may run (Settings).
-    pub system_profiler: bool,
     /// Whether built-in devices are listed too (Settings).
     pub show_built_in: bool,
 }
@@ -52,7 +52,6 @@ impl Default for ReadRequest {
     fn default() -> Self {
         Self {
             user: false,
-            system_profiler: true,
             show_built_in: false,
         }
     }
@@ -295,6 +294,24 @@ pub fn normalize_mac(raw: &str) -> Option<String> {
     let upper = digits.to_ascii_uppercase();
     let pairs: Vec<&str> = (0..12).step_by(2).map(|i| &upper[i..i + 2]).collect();
     Some(pairs.join(":"))
+}
+
+/// Logs a failed best-effort read once per distinct message for the whole run, as
+/// `<source>: <message>`: the device still shows with what was read (PLAN §3.2), and a
+/// line per read would repeat at every interval. On Windows it goes to the shared
+/// diagnostics log. Messages never name a path, a serial number or an address.
+pub(crate) fn note_once(source: &str, message: &str) {
+    static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let line = format!("{source}: {message}");
+    let mut noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if noted.contains(&line) {
+        return;
+    }
+    #[cfg(windows)]
+    win32::diag_line(&line);
+    #[cfg(not(windows))]
+    eprintln!("{line}");
+    noted.push(line);
 }
 
 /// Placeholder for an OS without a backend.
