@@ -37,6 +37,8 @@ pub struct Settings {
     pub popup: bool,
     /// List built-in devices too (a laptop's own camera, keyboard…).
     pub show_built_in: bool,
+    /// The ids of the devices whose warnings are off (their device page's switch).
+    pub muted_devices: Vec<String>,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             notifications: true,
             popup: true,
             show_built_in: false,
+            muted_devices: Vec::new(),
         }
     }
 }
@@ -81,6 +84,10 @@ impl Settings {
             notifications: flag("notifications", d.notifications),
             popup: flag("popup", d.popup),
             show_built_in: flag("showBuiltIn", d.show_built_in),
+            muted_devices: field("mutedDevices")
+                .and_then(Value::as_array)
+                .map(|ids| device_ids(ids))
+                .unwrap_or_default(),
         }
     }
 
@@ -88,6 +95,18 @@ impl Settings {
     pub fn from_json(json: &str) -> Self {
         serde_json::from_str::<Value>(json)
             .map_or_else(|_| Self::default(), |v| Self::from_value(&v))
+    }
+
+    /// Turns a device's warnings off (`muted`) or back on. An id the list couldn't
+    /// keep is ignored; past [`MAX_MUTED`], the oldest goes.
+    pub fn set_muted(&mut self, id: &str, muted: bool) {
+        self.muted_devices.retain(|known| known != id);
+        if muted && !id.trim().is_empty() && id.len() <= MAX_ID_LEN {
+            if self.muted_devices.len() == MAX_MUTED {
+                self.muted_devices.remove(0);
+            }
+            self.muted_devices.push(id.to_owned());
+        }
     }
 
     pub fn thresholds(&self) -> Thresholds {
@@ -102,6 +121,22 @@ impl<'de> Deserialize<'de> for Settings {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Value::deserialize(deserializer).map(|v| Self::from_value(&v))
     }
+}
+
+/// At most this many muted devices, each id at most this long: a bad file stays small.
+const MAX_MUTED: usize = 256;
+const MAX_ID_LEN: usize = 256;
+
+/// The strings among `ids`, without blanks, overlong ones or repeats, in order.
+fn device_ids(ids: &[Value]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.trim().is_empty() && id.len() <= MAX_ID_LEN)
+        .filter(|id| seen.insert(*id))
+        .take(MAX_MUTED)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn clamp_u8(n: f64, range: &RangeInclusive<u8>) -> u8 {
@@ -196,6 +231,42 @@ mod tests {
     }
 
     #[test]
+    fn muted_devices_keep_only_sensible_ids() {
+        let s = Settings::from_value(&json!({
+            "mutedDevices": ["AA", "", "  ", 7, null, "AA", "usb:1", "x".repeat(300)],
+        }));
+        assert_eq!(s.muted_devices, ["AA", "usb:1"]);
+        let many: Vec<String> = (0..300).map(|i| format!("id{i}")).collect();
+        let s = Settings::from_value(&json!({ "mutedDevices": many }));
+        assert_eq!(s.muted_devices.len(), 256);
+        assert!(
+            Settings::from_value(&json!({ "mutedDevices": "AA" }))
+                .muted_devices
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_device_is_muted_and_unmuted_once() {
+        let mut s = Settings::default();
+        s.set_muted("AA", true);
+        s.set_muted("BB", true);
+        s.set_muted("AA", true);
+        assert_eq!(s.muted_devices, ["BB", "AA"]);
+        s.set_muted("BB", false);
+        s.set_muted("CC", false);
+        assert_eq!(s.muted_devices, ["AA"]);
+        s.set_muted(" ", true);
+        s.set_muted(&"x".repeat(300), true);
+        assert_eq!(s.muted_devices, ["AA"]);
+        for i in 0..300 {
+            s.set_muted(&format!("id{i}"), true);
+        }
+        assert_eq!(s.muted_devices.len(), 256);
+        assert_eq!(s.muted_devices.last().map(String::as_str), Some("id299"));
+    }
+
+    #[test]
     fn empty_object_gives_defaults() {
         assert_eq!(Settings::from_json("{}"), Settings::default());
     }
@@ -219,6 +290,7 @@ mod tests {
                 "notifications": true,
                 "popup": true,
                 "showBuiltIn": false,
+                "mutedDevices": [],
             })
         );
     }
@@ -232,6 +304,7 @@ mod tests {
             notifications: false,
             popup: true,
             show_built_in: true,
+            muted_devices: vec!["AA:BB:CC:DD:EE:01".into(), "usb:046D:C52B@1-2".into()],
         };
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
@@ -318,6 +391,7 @@ mod tests {
             notifications: false,
             popup: false,
             show_built_in: true,
+            muted_devices: vec!["AA:BB:CC:DD:EE:01".into()],
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);

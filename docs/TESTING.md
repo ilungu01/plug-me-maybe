@@ -39,7 +39,7 @@ Terminal in System Settings → Notifications.
 - [ ] In each section the last row has as much room below its bar, words or icon as the first row
       has above its name and icon, and nothing is cut off at the bottom of the island. The lines
       from the receiver meet the middle of its devices' icons.
-- [ ] Clicking a device, or the gear button, opens Settings; *Devices* goes back.
+- [ ] The gear button opens Settings; *Devices* goes back.
 - [ ] Settings starts with a line saying what it is for, its settings are in three groups (*When to
       warn*, *How to warn*, *Devices*), each with a short explanation under it, and two notes say
       how warnings repeat and where *Pause alerts for 1 h* is. Clicking an explanation works its
@@ -48,6 +48,39 @@ Terminal in System Settings → Notifications.
 - [ ] Changing *Low battery warning at* to 40 % recolors the devices right away.
 - [ ] Setting *Critical* at or above *Low* shows an inline error and saves nothing.
 - [ ] Settings survive a restart.
+
+## A device's page
+- [ ] Clicking a device, or Enter or Space on a focused row, opens its page in the island: its icon,
+      name, and a line saying what it is and how it's connected ("Mouse · Bluetooth",
+      "Mouse · through USB Receiver"). The island grows to fit, and scrolls if the screen is short.
+      *‹ Devices* goes back to the list, with the focus on the device's row.
+- [ ] The earbuds' page: the level large, a bar, "About N h left at this rate." once an estimate
+      exists, and Left, Right and Case each with a bar; the case's bar is red when it is low, and
+      a note says the case doesn't count for warnings.
+- [ ] The Travel Mouse's page, while charging: a green **Charging** tag and bar, and "No warnings
+      while it charges."
+- [ ] A level given as a word (the demo's Wireless Keyboard, under the receiver) shows the word
+      large ("High", "Normal"…), no bar, a note that it is a word, and no chart.
+- [ ] The chart: after a minute or so of demo time it shows a blue line over "N h ago … now", 0 to
+      100 %, with dashed lines at the warning levels labelled "Warnings at 20 % and 10 %". Hovering
+      shows a vertical line and the level and time of the nearest reading; Tab to the chart, then
+      the arrow keys, Home and End do the same. *Show readings* lists up to 12 readings. Leave a
+      device disconnected for a while (without `--demo`): the line has a gap.
+- [ ] The receiver's page says it reports no battery, shows its USB ID ("046D:C52B"-style) and
+      port, and lists the devices behind it; clicking one opens its page, whose *Connected through*
+      link opens the receiver's page again.
+- [ ] No page shows a Bluetooth address.
+- [ ] Turn off *Warn me about this device* on a low device: its row says "Warnings off" and keeps
+      its level, the header and the tray tooltip stop naming it, the tray dot goes if it was the
+      only low one, and no notification or card comes for it. An open card for it closes. The
+      switch is still off after a restart. Turning it back on doesn't repeat a warning it already
+      gave; one it missed while off comes with the next reading.
+- [ ] Snooze a critical device's card (*Remind me in 30 min*), then open its page: it says when the
+      card comes back.
+- [ ] While its page is open, the device's level, tag and chart update with each reading. Unplug
+      the device (the demo webcam drops out for one 3-second reading every 2 minutes): the page
+      says "This device is no longer connected", and comes back when the device does.
+- [ ] Esc on a device's page shrinks the island; the next open starts at the device list.
 
 ## Alerts
 - [ ] At the low threshold: one notification, "Battery low — Mouse: 18 % — battery is getting

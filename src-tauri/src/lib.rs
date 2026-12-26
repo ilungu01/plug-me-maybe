@@ -127,6 +127,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_settings,
+            commands::device_details,
+            commands::set_device_muted,
             commands::refresh_now,
             commands::island_resize,
             commands::island_expand,

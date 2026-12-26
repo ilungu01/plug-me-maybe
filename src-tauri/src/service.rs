@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -54,6 +54,21 @@ pub struct State {
     pub notifications_allowed: Option<bool>,
     /// The island's state machine, and what its page is told while it exists.
     pub island: Island,
+    /// When the devices were last read.
+    pub checked_at: Option<Instant>,
+}
+
+/// What a device page shows besides the device's row: `device_details`' answer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDetails {
+    /// `[seconds ago, level]`, oldest first, over the last day: at most one a minute,
+    /// and the latest reading last. In the monitor's time, 60× faster in demo mode.
+    pub history: Vec<(f64, u8)>,
+    /// Seconds until a snoozed reminder may come back, in the monitor's time.
+    pub snoozed_for: Option<f64>,
+    /// Seconds since the devices were last read.
+    pub checked_ago: Option<f64>,
 }
 
 /// An open alert card and the alert it shows.
@@ -97,6 +112,15 @@ impl State {
             cards: Vec::new(),
             notifications_allowed: None,
             island: Island::default(),
+            checked_at: None,
+        }
+    }
+
+    pub fn device_details(&self, id: &str) -> DeviceDetails {
+        DeviceDetails {
+            history: self.monitor.history(id),
+            snoozed_for: self.monitor.snoozed_for(id),
+            checked_ago: self.checked_at.map(|at| at.elapsed().as_secs_f64()),
         }
     }
 
@@ -157,6 +181,8 @@ impl State {
             .into_iter()
             .map(|d| d.resolve_coarse(th))
             .collect();
+        let muted = &self.settings.muted_devices;
+        self.monitor.set_muted(muted);
         let update = self.monitor.update(&devices, th);
 
         let views: Vec<DeviceView> = devices
@@ -164,7 +190,9 @@ impl State {
             .map(|d| {
                 let minutes = self.monitor.minutes_left(&d.id);
                 let inferred = self.monitor.inferred_charging(&d.id);
-                DeviceView::new(d, th, minutes, inferred)
+                let mut view = DeviceView::new(d, th, minutes, inferred);
+                view.muted = muted.contains(&view.device.id);
+                view
             })
             .collect();
         let views = model::sort_for_display(views);
@@ -173,6 +201,7 @@ impl State {
         self.devices = views;
         self.problems = reading.problems;
         self.has_read = true;
+        self.checked_at = Some(Instant::now());
         (update, changed)
     }
 }
@@ -370,6 +399,49 @@ mod tests {
             source,
             message: message.into(),
         }
+    }
+
+    #[test]
+    fn a_muted_device_is_marked_and_raises_no_alert() {
+        let (mut st, _) = state();
+        st.settings.set_muted("m", true);
+        let (update, changed) = st.apply(ok(vec![mouse(8)]));
+        assert!(changed);
+        assert!(update.alerts.is_empty());
+        assert!(st.devices[0].muted);
+        assert_eq!(st.devices[0].level, Some(Level::Critical));
+
+        // Unmuted: the next reading warns, and the view changes.
+        st.settings.set_muted("m", false);
+        let (update, changed) = st.apply(ok(vec![mouse(8)]));
+        assert!(changed);
+        assert_eq!(update.alerts.len(), 1);
+        assert!(!st.devices[0].muted);
+    }
+
+    #[test]
+    fn device_details_give_the_history_and_snooze() {
+        let (mut st, time) = state();
+        assert_eq!(
+            st.device_details("m"),
+            DeviceDetails {
+                history: Vec::new(),
+                snoozed_for: None,
+                checked_ago: None,
+            }
+        );
+        st.apply(ok(vec![mouse(9)]));
+        *time.lock().unwrap() += 120.0;
+        st.apply(ok(vec![mouse(8)]));
+        st.monitor.snooze("m", 1800.0);
+        let details = st.device_details("m");
+        assert_eq!(details.history, [(120.0, 9), (0.0, 8)]);
+        assert_eq!(details.snoozed_for, Some(1800.0));
+        assert!(details.checked_ago.is_some_and(|ago| ago < 5.0));
+        // As the page reads it: `[seconds ago, level]` pairs.
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!(json["history"], serde_json::json!([[120.0, 9], [0.0, 8]]));
+        assert_eq!(json["snoozedFor"], 1800.0);
     }
 
     #[test]

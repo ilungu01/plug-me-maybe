@@ -6,6 +6,8 @@ const COMMANDS: &[&str] = &[
     // the island (the main window)
     "get_state",
     "set_settings",
+    "device_details",
+    "set_device_muted",
     "refresh_now",
     "island_resize",
     "island_expand",

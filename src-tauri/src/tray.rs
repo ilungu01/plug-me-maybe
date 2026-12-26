@@ -207,12 +207,12 @@ fn device_line(view: &DeviceView) -> String {
     line
 }
 
-/// The low or critical device with the lowest battery that isn't charging; the first
-/// one on a tie, as in the island's summary.
+/// The low or critical device with the lowest battery that needs a warning (not
+/// charging, not muted); the first one on a tie, as in the island's summary.
 fn most_urgent(devices: &[DeviceView]) -> Option<&DeviceView> {
     devices
         .iter()
-        .filter(|v| matches!(v.level, Some(Level::Low | Level::Critical)) && !v.charging())
+        .filter(|v| v.needs_warning())
         .min_by_key(|v| v.effective)
 }
 
@@ -268,11 +268,11 @@ fn icon_state(
     if has_read && devices.is_empty() && !sources.is_empty() && sources.iter().all(failed) {
         return IconState::Problem;
     }
-    // A charging device is taken care of: its level needs no warning.
+    // A charging device is taken care of, and a muted one the user's call.
     let levels = || {
         devices
             .iter()
-            .filter(|v| !v.charging())
+            .filter(|v| v.needs_warning())
             .filter_map(|v| v.level)
     };
     if levels().any(|l| l == Level::Critical) {
@@ -828,6 +828,25 @@ mod tests {
         let only = views(vec![bt("Mouse", Some(8)).charge(Charge::Charging)]);
         assert_eq!(read(&only).icon, IconState::Ok);
         assert_eq!(read(&only).tooltip, "Plug Me Maybe\n1 Bluetooth device");
+    }
+
+    #[test]
+    fn a_muted_device_needs_no_warning() {
+        let mut devices = views(vec![bt("Mouse", Some(8)), bt("Keyboard", Some(15))]);
+        for view in &mut devices {
+            view.muted = view.device.name == "Mouse";
+        }
+        let tray = read(&devices);
+        // The keyboard is the most urgent: the critical mouse is muted. Its line keeps
+        // its level.
+        assert_eq!(tray.icon, IconState::Low);
+        assert_eq!(
+            tray.tooltip,
+            "Plug Me Maybe\n2 Bluetooth devices\nKeyboard 15 % — low"
+        );
+        assert!(tray.menu.lines.contains(&"Mouse — 8 %".to_owned()));
+        devices.retain(|view| view.muted);
+        assert_eq!(read(&devices).icon, IconState::Ok);
     }
 
     #[test]

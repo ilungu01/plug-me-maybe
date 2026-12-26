@@ -4,7 +4,7 @@
 //! alerts to raise. Time comes from an injectable [`Clock`] so tests are deterministic
 //! and demo mode can run time 60× faster.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::{Alert, Charge, Device, Level, Thresholds};
@@ -35,6 +35,10 @@ const ESTIMATE_MIN_SPAN_SECS: f64 = 120.0;
 const FLAT_SLOPE: f64 = -1e-6;
 /// State of a device that hasn't been reported for this long is dropped.
 const FORGET_AFTER_SECS: f64 = 24.0 * 3600.0;
+/// The battery log the device page charts: at most one level a minute,
+const LOG_STEP_SECS: f64 = 60.0;
+/// ...kept for a day.
+const LOG_SPAN_SECS: f64 = 24.0 * 3600.0;
 
 /// Source of "now", in seconds. Only differences matter.
 pub trait Clock: Send + Sync {
@@ -111,6 +115,11 @@ struct DeviceState {
     climb: Option<Climb>,
     /// Whether it was charging at the last update, as it said or as inferred.
     charging: bool,
+    /// Whether it was charging or muted at the last update: either way it had no card.
+    quiet: bool,
+    /// `(time, level)` at most one a minute, for a day: what the device page charts.
+    /// Unlike `history`, nothing resets it.
+    log: VecDeque<(f64, u8)>,
 }
 
 /// A level going up with no drop.
@@ -169,6 +178,23 @@ impl DeviceState {
         self.last_level = Some((now, level));
     }
 
+    fn log_level(&mut self, now: f64, level: u8) {
+        if self
+            .log
+            .back()
+            .is_none_or(|&(then, _)| now - then >= LOG_STEP_SECS)
+        {
+            self.log.push_back((now, level));
+        }
+        while self
+            .log
+            .front()
+            .is_some_and(|&(then, _)| now - then > LOG_SPAN_SECS)
+        {
+            self.log.pop_front();
+        }
+    }
+
     /// No level to follow: a word stands for a range, not a measurement.
     fn forget_levels(&mut self) {
         self.history.clear();
@@ -206,6 +232,8 @@ pub struct Monitor {
     clock: Box<dyn Clock>,
     devices: HashMap<String, DeviceState>,
     paused_until: Option<f64>,
+    /// Devices the user doesn't want warnings for (Settings' `mutedDevices`).
+    muted: HashSet<String>,
 }
 
 impl Monitor {
@@ -214,7 +242,13 @@ impl Monitor {
             clock: Box::new(clock),
             devices: HashMap::new(),
             paused_until: None,
+            muted: HashSet::new(),
         }
+    }
+
+    /// The devices that raise no alerts, by id. Their levels are still followed.
+    pub fn set_muted(&mut self, ids: &[String]) {
+        self.muted = ids.iter().cloned().collect();
     }
 
     /// The monitor's current time (scaled in demo mode).
@@ -242,6 +276,7 @@ impl Monitor {
                 state.forget_levels();
             } else {
                 state.record(now, f64::from(battery));
+                state.log_level(now, battery);
             }
 
             let before = state.alerted;
@@ -250,14 +285,18 @@ impl Monitor {
                 Some(charge) => charge != Charge::NotCharging,
                 None => state.climbing(now),
             };
-            let was_charging = std::mem::replace(&mut state.charging, charging);
-            // A critical card closes when the level recovers, or when charging starts.
-            // A charging device has none: it is taken care of, so it raises no alerts.
-            let may_have_card = before == Level::Critical && !was_charging;
-            if may_have_card && (state.alerted != Level::Critical || charging) {
+            state.charging = charging;
+            // A charging device is taken care of, and a muted one is the user's call:
+            // neither raises alerts, so neither has a card.
+            let quiet = charging || self.muted.contains(&device.id);
+            let was_quiet = std::mem::replace(&mut state.quiet, quiet);
+            // A critical card closes when the level recovers, when charging starts, or
+            // when the device is muted.
+            let may_have_card = before == Level::Critical && !was_quiet;
+            if may_have_card && (state.alerted != Level::Critical || quiet) {
                 out.resolved.push(device.id.clone());
             }
-            if charging {
+            if quiet {
                 continue;
             }
 
@@ -325,6 +364,42 @@ impl Monitor {
             .get(device_id)
             .filter(|state| !state.charging)?;
         estimate_minutes(&state.history, self.clock.now())
+    }
+
+    /// The device's levels over the last day, oldest first, as `(seconds ago, level)`:
+    /// one a minute at most, and the latest reading last.
+    pub fn history(&self, device_id: &str) -> Vec<(f64, u8)> {
+        let Some(state) = self.devices.get(device_id) else {
+            return Vec::new();
+        };
+        let now = self.clock.now();
+        let mut points: Vec<(f64, u8)> = state
+            .log
+            .iter()
+            .map(|&(then, level)| (now - then, level))
+            .filter(|&(ago, _)| ago <= LOG_SPAN_SECS)
+            .collect();
+        // The log keeps one level a minute: the latest reading may be newer, or have
+        // come at the same moment as the last one logged.
+        if let Some((then, level)) = state.last_level {
+            let (ago, level) = (now - then, level.round().clamp(0.0, 100.0) as u8);
+            match points.last_mut() {
+                Some(last) if last.0 > ago => points.push((ago, level)),
+                Some(last) if last.0 >= ago => last.1 = level,
+                _ => {}
+            }
+        }
+        points
+    }
+
+    /// How long until a snoozed device may alert again, in seconds.
+    pub fn snoozed_for(&self, device_id: &str) -> Option<f64> {
+        let now = self.clock.now();
+        self.devices
+            .get(device_id)?
+            .snoozed_until
+            .map(|until| until - now)
+            .filter(|&left| left > 0.0)
     }
 
     /// Whether the device's level climbs like a charging battery's: what the view shows
@@ -963,6 +1038,84 @@ mod tests {
         h.advance(60.0);
         h.feed_device(&mouse(46).charge(Charge::NotCharging));
         assert!(h.monitor.minutes_left(ID).is_some());
+    }
+
+    // ---- the device page: its log, mutes and snoozes ----
+
+    #[test]
+    fn the_log_keeps_one_level_a_minute_and_the_latest_reading() {
+        let mut h = Harness::new();
+        for level in [50, 50, 49, 49, 48] {
+            h.feed(level);
+            h.advance(30.0);
+        }
+        // Readings at 0, 30, 60, 90 and 120 s; logged at 0, 60 and 120 s. It is now
+        // 150 s.
+        assert_eq!(h.monitor.history(ID), [(150.0, 50), (90.0, 49), (30.0, 48)]);
+        h.feed(47);
+        // The reading at 150 s is too soon for the log, but the latest.
+        assert_eq!(
+            h.monitor.history(ID),
+            [(150.0, 50), (90.0, 49), (30.0, 48), (0.0, 47)]
+        );
+        assert!(h.monitor.history("unknown").is_empty());
+    }
+
+    #[test]
+    fn the_log_covers_a_day_and_skips_words() {
+        let mut h = Harness::new();
+        for i in 0..30 {
+            h.feed(100 - i);
+            h.advance(3600.0);
+        }
+        // A reading every hour for 30 h, the last an hour ago: the last 24 h are
+        // left (the one exactly a day old included).
+        let history = h.monitor.history(ID);
+        assert_eq!(history.len(), 24);
+        assert_eq!(history[0], (24.0 * 3600.0, 94));
+        assert_eq!(history[23], (3600.0, 71));
+        // A level given as a word isn't logged.
+        h.feed_device(&mouse(60).coarse(Coarse::Normal));
+        assert_eq!(h.monitor.history(ID), history);
+    }
+
+    #[test]
+    fn a_muted_device_never_alerts_and_its_card_closes() {
+        let mut h = Harness::new();
+        assert_eq!(h.feed(8), [Level::Critical]);
+        h.monitor.set_muted(&[ID.to_owned()]);
+        let update = h.feed_device(&mouse(7));
+        assert_eq!(update.resolved, [ID]);
+        assert!(update.alerts.is_empty());
+        assert!(h.feed_device(&mouse(5)).resolved.is_empty());
+        // Its levels are still followed.
+        assert_eq!(h.monitor.history(ID).last(), Some(&(0.0, 5)));
+
+        // Unmuted while still critical: it already warned at this level.
+        h.monitor.set_muted(&[]);
+        assert!(h.feed(4).is_empty());
+    }
+
+    #[test]
+    fn a_device_muted_before_its_warning_warns_once_unmuted() {
+        let mut h = Harness::new();
+        h.monitor.set_muted(&[ID.to_owned()]);
+        assert!(h.feed(18).is_empty());
+        assert!(h.feed(9).is_empty());
+        h.monitor.set_muted(&[]);
+        assert_eq!(h.feed(9), [Level::Critical]);
+    }
+
+    #[test]
+    fn a_snooze_says_how_long_it_has_left() {
+        let mut h = Harness::new();
+        h.feed(8);
+        assert_eq!(h.monitor.snoozed_for(ID), None);
+        h.monitor.snooze(ID, 1800.0);
+        h.advance(600.0);
+        assert_eq!(h.monitor.snoozed_for(ID), Some(1200.0));
+        h.advance(1200.0);
+        assert_eq!(h.monitor.snoozed_for(ID), None);
     }
 
     #[test]

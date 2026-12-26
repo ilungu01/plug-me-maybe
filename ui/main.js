@@ -1,5 +1,5 @@
-// The island: the summary, the devices in their USB and Bluetooth sections, and
-// Settings behind the gear button (a click on a device opens it too). It grows out of
+// The island: the summary, the devices in their USB and Bluetooth sections, Settings
+// behind the gear button, and a page for each device (a click on its row). It grows out of
 // the notch or pill when it opens, shrinks back into the pill when the user looks away
 // or presses Esc or the close button, and the pill stays on screen until the app quits
 // (island.css).
@@ -10,8 +10,15 @@ import {
   api,
   chargeLabel,
   coarseLabel,
+  componentLevel,
+  componentsInOrder,
   detailLine,
+  formatAgo,
   formatPercent,
+  formatTimeLeft,
+  historyRows,
+  historyRuns,
+  historySpan,
   iconFor,
   kindsText,
   levelClass,
@@ -20,9 +27,12 @@ import {
   onIslandClose,
   onIslandCollapse,
   onIslandExpand,
+  parseUsbId,
+  portText,
   readsSection,
   sameSettings,
   sections,
+  sourceText,
   summaryText,
 } from './shared.js';
 
@@ -43,11 +53,47 @@ const els = {
   back: $('back'),
   devicesView: $('devices-view'),
   settingsView: $('settings-view'),
+  deviceView: $('device-view'),
   error: $('error'),
   form: /** @type {HTMLFormElement} */ ($('settings')),
   settingsError: $('settings-error'),
   settingsSaved: $('settings-saved'),
   rowTemplate: /** @type {HTMLTemplateElement} */ ($('device-row')),
+};
+
+/** The device page's parts. */
+const page = {
+  back: $('device-back'),
+  icon: /** @type {SVGUseElement} */ ($('device-view').querySelector('.hero .kind-icon use')),
+  name: $('device-name'),
+  sub: $('device-sub'),
+  gone: $('device-gone'),
+  body: $('device-body'),
+  noBattery: $('no-battery'),
+  batterySection: $('battery-section'),
+  batteryCard: $('battery-card'),
+  batteryValue: $('battery-value'),
+  batteryState: $('battery-state'),
+  batteryBar: $('battery-bar'),
+  batteryFill: /** @type {HTMLElement} */ ($('battery-bar').querySelector('.fill')),
+  batteryNote: $('battery-note'),
+  components: $('components'),
+  caseNote: $('case-note'),
+  historySection: $('history-section'),
+  historyTitle: $('history-title'),
+  chart: $('chart'),
+  chartTip: $('chart-tip'),
+  chartEmpty: $('chart-empty'),
+  chartDetails: $('chart-details'),
+  readings: $('readings'),
+  warningsSection: $('warnings-section'),
+  warn: /** @type {HTMLInputElement} */ ($('device-warn')),
+  warnError: $('device-warn-error'),
+  snoozed: $('device-snoozed'),
+  paused: $('device-paused'),
+  about: $('about'),
+  childrenSection: $('children-section'),
+  children: $('children'),
 };
 
 const EMPTY_TEXT = Object.freeze({
@@ -88,14 +134,17 @@ let reportedTurn = 0;
 /** The settings as last saved, to tell whether the form holds an unsaved edit.
  * @type {import('./shared.js').Settings | null} */
 let saved = null;
-/** Each row's device id, to keep the focus on its row when the list is redrawn. Kept
- * out of the DOM. @type {WeakMap<Element, string>} */
+/** Each row's device id, to keep the focus on its row when the list is redrawn and to
+ * open its page. Kept out of the DOM. @type {WeakMap<Element, string>} */
 const rowIds = new WeakMap();
+/** The latest snapshot. @type {import('./shared.js').Snapshot | null} */
+let current = null;
 
 // ---- devices ----
 
 /** @param {import('./shared.js').Snapshot} snapshot */
 function render(snapshot) {
+  current = snapshot;
   const text = summaryText(snapshot);
   // A live region: only touch it when the text changes, so it isn't re-announced.
   if (els.status.textContent !== text) {
@@ -126,10 +175,19 @@ function render(snapshot) {
     snapshot.problems.filter((p) => p.source !== 'usb' && p.source !== 'bluetooth'),
   );
 
-  if (focused !== undefined) {
-    const row = [...island.querySelectorAll('.device')].find((r) => rowIds.get(r) === focused);
-    /** @type {HTMLElement | undefined} */ (row)?.focus({ preventScroll: true });
+  if (focused !== undefined && view === 'devices') focusRow(focused);
+
+  if (view === 'device') {
+    renderPage();
+    void loadDetails();
   }
+}
+
+/** Puts the focus on the device list's row for `id`; false when it has none. */
+function focusRow(/** @type {string} */ id) {
+  const row = [...els.devicesView.querySelectorAll('.device')].find((r) => rowIds.get(r) === id);
+  /** @type {HTMLElement | undefined} */ (row)?.focus({ preventScroll: true });
+  return row !== undefined;
 }
 
 /** @param {HTMLElement} banner @param {import('./shared.js').Problem[]} problems */
@@ -196,7 +254,11 @@ function deviceRow(device, next) {
   }
 
   const detail = /** @type {HTMLElement} */ (row.querySelector('.detail'));
-  detail.textContent = [device.receiver ? 'Wireless receiver' : '', detailLine(device)]
+  detail.textContent = [
+    device.receiver ? 'Wireless receiver' : '',
+    detailLine(device),
+    device.muted ? 'Warnings off' : '',
+  ]
     .filter(Boolean)
     .join(' · ');
   detail.hidden = detail.textContent === '';
@@ -222,41 +284,571 @@ els.refresh.addEventListener('click', async () => {
   }
 });
 
-// ---- the device list or Settings ----
+// ---- the device list, Settings, or a device's page ----
 
-/** Shows Settings or the device list in place, like a tab. */
-function showSettings(/** @type {boolean} */ show) {
-  els.devicesView.hidden = show;
-  els.settingsView.hidden = !show;
-  els.gear.setAttribute('aria-pressed', String(show));
+/** Which view is on show, in place, like tabs.
+ * @type {'devices' | 'settings' | 'device'} */
+let view = 'devices';
+
+function showView(/** @type {'devices' | 'settings' | 'device'} */ next) {
+  view = next;
+  els.devicesView.hidden = next !== 'devices';
+  els.settingsView.hidden = next !== 'settings';
+  els.deviceView.hidden = next !== 'device';
+  els.gear.setAttribute('aria-pressed', String(next === 'settings'));
   els.settingsSaved.textContent = '';
   els.scroll.scrollTop = 0;
 }
 
-els.gear.addEventListener('click', () => showSettings(els.settingsView.hidden));
+els.gear.addEventListener('click', () => showView(view === 'settings' ? 'devices' : 'settings'));
 
-// A click on a device, or Enter or Space on a focused one, opens Settings.
-function openSettingsFromRow() {
-  showSettings(true);
-  // The row went with the device list: keep the focus nearby.
-  els.back.focus({ preventScroll: true });
-}
-for (const section of SECTIONS) {
-  section.list.addEventListener('click', (e) => {
-    if (/** @type {Element} */ (e.target).closest('.device')) openSettingsFromRow();
-  });
-  section.list.addEventListener('keydown', (e) => {
-    if ((e.key === 'Enter' || e.key === ' ') && /** @type {Element} */ (e.target).matches('.device')) {
-      e.preventDefault(); // Space would scroll
-      openSettingsFromRow();
-    }
-  });
-}
 els.back.addEventListener('click', () => {
-  showSettings(false);
+  showView('devices');
   // Back disappears with Settings: keep the focus nearby.
   els.gear.focus();
 });
+
+/** Opens a device's page when its row is clicked, or Enter or Space pressed on it. */
+function openFromRows(/** @type {HTMLElement} */ list) {
+  list.addEventListener('click', (e) => {
+    const row = /** @type {Element} */ (e.target).closest('.device');
+    const id = row ? rowIds.get(row) : undefined;
+    if (id !== undefined) void openDevice(id);
+  });
+  list.addEventListener('keydown', (e) => {
+    const target = /** @type {Element} */ (e.target);
+    if ((e.key === 'Enter' || e.key === ' ') && target.matches('.device')) {
+      e.preventDefault(); // Space would scroll
+      const id = rowIds.get(target);
+      if (id !== undefined) void openDevice(id);
+    }
+  });
+}
+for (const section of SECTIONS) openFromRows(section.list);
+openFromRows(page.children);
+
+// ---- a device's page ----
+
+/** The device whose page is open (or was last). */
+let pageId = '';
+/** That device as last seen: its page still names it once it's gone.
+ * @type {import('./shared.js').DeviceView | null} */
+let pageDevice = null;
+/** Its history, snooze and reading time, from device_details.
+ * @type {import('./shared.js').DeviceDetails | null} */
+let details = null;
+/** Mute switches flipped but not yet in a snapshot: device id → muted.
+ * @type {Map<string, boolean>} */
+const pendingMute = new Map();
+
+/** Opens the page of the device `id`, with its details already there, so it doesn't
+ * grow as they arrive. */
+async function openDevice(/** @type {string} */ id) {
+  pageId = id;
+  pageDevice = null;
+  details = null;
+  crossAt = null;
+  showWarnError('');
+  try {
+    const answer = await api.deviceDetails(id);
+    if (pageId === id) details = answer;
+  } catch (e) {
+    console.error('device_details failed', e);
+  }
+  if (pageId !== id) return; // another row was opened meanwhile
+  showView('device');
+  page.chartDetails.removeAttribute('open');
+  renderPage();
+  // The row went with the device list: the page's name takes the focus, so a screen
+  // reader says which device this is.
+  page.name.focus({ preventScroll: true });
+}
+
+page.back.addEventListener('click', () => {
+  const id = pageId;
+  showView('devices');
+  // Back on its row, if it's still there.
+  if (!focusRow(id)) els.gear.focus();
+});
+
+/** Fills the page from the latest snapshot and details. */
+function renderPage() {
+  if (view !== 'device' || !current) return;
+  const device = current.devices.find((d) => d.id === pageId) ?? null;
+  if (device) pageDevice = device;
+  const shown = device ?? pageDevice;
+  page.gone.hidden = device !== null;
+  page.body.hidden = device === null;
+  page.icon.setAttribute('href', `#${shown ? iconFor(shown) : 'i-plug'}`);
+  setText(page.name, shown?.name ?? 'Unknown device');
+  setText(page.sub, shown ? heroLine(shown, current.devices) : '');
+  if (!device) return;
+
+  if (pendingMute.get(device.id) === device.muted) pendingMute.delete(device.id);
+  renderBattery(device, current.settings);
+  renderWarnings(device);
+  renderAbout(device);
+  renderChildren(device);
+  drawChart();
+}
+
+/** Sets `element`'s text only when it changes, so live regions aren't re-announced. */
+function setText(/** @type {HTMLElement} */ element, /** @type {string} */ text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+const capitalize = (/** @type {string} */ text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** "Mouse · Bluetooth", "Keyboard · through USB Receiver", "Wireless receiver (mouse or
+ * keyboard) · USB". */
+function heroLine(
+  /** @type {import('./shared.js').DeviceView} */ device,
+  /** @type {import('./shared.js').DeviceView[]} */ devices,
+) {
+  const kinds = kindsText(device);
+  const what = device.receiver ? (kinds ? `wireless receiver (${kinds})` : 'wireless receiver') : kinds;
+  const parent = device.parent ? devices.find((d) => d.id === device.parent) : undefined;
+  const how = parent ? `through ${parent.name}` : device.transport === 'usb' ? 'USB' : 'Bluetooth';
+  return capitalize([what, how].filter(Boolean).join(' · '));
+}
+
+/**
+ * @param {import('./shared.js').DeviceView} device
+ * @param {import('./shared.js').Settings} settings
+ */
+function renderBattery(device, settings) {
+  const components = componentsInOrder(device);
+  const hasBattery = device.effective != null || device.coarse != null || components.length > 0;
+  page.components.replaceChildren(
+    ...components.map(([name, value]) => componentRow(name, value, device, settings)),
+  );
+  page.components.hidden = components.length === 0;
+  page.caseNote.hidden = !components.some(([name]) => name.toLowerCase() === 'case');
+  page.noBattery.hidden = hasBattery;
+  page.batterySection.hidden = !hasBattery;
+  // Only a battery can warn; a level given as a word has no history to chart.
+  page.warningsSection.hidden = !hasBattery;
+  page.historySection.hidden = !hasBattery || device.coarse != null;
+  if (!hasBattery) return;
+
+  // A charging device is green at any level, as in its row.
+  page.batteryCard.className = `group battery-card ${device.charge ? 'charging' : levelClass(device.level)}`;
+  const charge = chargeLabel(device.charge);
+  // A level reported only as a word shows the word, with no bar.
+  setText(page.batteryValue, device.coarse ? coarseLabel(device.coarse) : formatPercent(device.effective));
+  const state = device.coarse ? charge : charge || levelLabel(device.level);
+  setText(page.batteryState, state);
+  page.batteryState.hidden = !state;
+  const hasPercent = device.effective != null && !device.coarse;
+  page.batteryBar.hidden = !hasPercent;
+  if (hasPercent) {
+    const text = formatPercent(device.effective);
+    page.batteryBar.setAttribute('aria-valuenow', String(device.effective));
+    page.batteryBar.setAttribute('aria-valuetext', state ? `${text}, ${state.toLowerCase()}` : text);
+    // CSSOM, not a style attribute: allowed by the strict CSP.
+    page.batteryFill.style.width = `${device.effective}%`;
+  }
+  setText(page.batteryNote, batteryNote(device));
+  page.batteryNote.hidden = page.batteryNote.textContent === '';
+}
+
+/** The line under the level: how long it lasts, or why it doesn't warn. */
+function batteryNote(/** @type {import('./shared.js').DeviceView} */ device) {
+  const notes = [];
+  if (device.charge === 'charging') notes.push('No warnings while it charges.');
+  else if (device.charge === 'full') notes.push('Full, and still on power.');
+  else if (device.minutesLeft != null) {
+    notes.push(`${capitalize(formatTimeLeft(device.minutesLeft))} left at this rate.`);
+  }
+  if (device.coarse) notes.push('It reports its level as a word, not a percentage.');
+  return notes.join(' ');
+}
+
+/** A part (Left, Right, Case…) with its own bar, coloured by its own level. */
+function componentRow(
+  /** @type {string} */ name,
+  /** @type {number} */ value,
+  /** @type {import('./shared.js').DeviceView} */ device,
+  /** @type {import('./shared.js').Settings} */ settings,
+) {
+  const level = componentLevel(value, settings);
+  const row = document.createElement('li');
+  row.className = `component ${device.charge ? 'charging' : levelClass(level)}`;
+  const label = document.createElement('span');
+  label.className = 'component-name';
+  label.textContent = name;
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', name);
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', String(value));
+  const word = device.charge ? '' : levelLabel(level).toLowerCase();
+  bar.setAttribute('aria-valuetext', [formatPercent(value), word].filter(Boolean).join(', '));
+  const fill = document.createElement('div');
+  fill.className = 'fill';
+  fill.style.width = `${value}%`;
+  bar.append(fill);
+  const pct = document.createElement('span');
+  pct.className = 'component-pct';
+  pct.textContent = formatPercent(value);
+  pct.setAttribute('aria-hidden', 'true');
+  row.append(label, bar, pct);
+  return row;
+}
+
+function renderWarnings(/** @type {import('./shared.js').DeviceView} */ device) {
+  const muted = pendingMute.get(device.id) ?? device.muted;
+  page.warn.checked = !muted;
+  page.paused.hidden = !current?.paused;
+  const snoozedFor = details?.snoozedFor ?? null;
+  page.snoozed.hidden = snoozedFor == null || muted;
+  if (snoozedFor != null) {
+    const minutes = Math.max(1, Math.ceil(snoozedFor / 60));
+    setText(
+      page.snoozed,
+      `Its card is snoozed: it comes back in about ${formatMinutes(minutes)} if the battery is still critical.`,
+    );
+  }
+}
+
+/** "25 min" or "1 h 5 min". */
+function formatMinutes(/** @type {number} */ minutes) {
+  return formatAgo(minutes * 60).replace(/\s*ago$/, '');
+}
+
+page.warn.addEventListener('change', async () => {
+  const id = pageId;
+  const muted = !page.warn.checked;
+  pendingMute.set(id, muted);
+  showWarnError('');
+  renderPage(); // a muted device's snoozed card is gone too
+  try {
+    const settings = await api.setDeviceMuted(id, muted);
+    if (saved) saved = { ...saved, mutedDevices: settings.mutedDevices };
+  } catch (e) {
+    showWarnError(String(e));
+  }
+  // The list, the tray and an open card follow with the next snapshot; until then the
+  // switch keeps the choice. A failed save still applies until the app quits.
+});
+
+function showWarnError(/** @type {string} */ message) {
+  page.warnError.hidden = !message;
+  page.warnError.textContent = message;
+}
+
+/** Each fact about the device; rebuilt only when the facts' shape changes, so a focused
+ * link keeps the focus while "Last read" ticks on. @type {string} */
+let aboutShape = '';
+
+function renderAbout(/** @type {import('./shared.js').DeviceView} */ device) {
+  if (!current) return;
+  /** @type {{ label: string, value: string, open?: string }[]} */
+  const facts = [];
+  const parent = device.parent ? current.devices.find((d) => d.id === device.parent) : undefined;
+  if (parent) facts.push({ label: 'Connected through', value: parent.name, open: parent.id });
+  facts.push({ label: 'Read through', value: sourceText(device.source, current.platform) });
+  if (details?.checkedAgo != null) {
+    const at = new Date(Date.now() - details.checkedAgo * 1000);
+    facts.push({
+      label: 'Last read',
+      value: at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+  }
+  // The Bluetooth address is never shown: it's the device's id, and private.
+  const usb = parseUsbId(device.id);
+  if (usb) {
+    facts.push({ label: 'USB ID', value: `${usb.vendor}:${usb.product}` });
+    const port = portText(usb);
+    if (port) facts.push({ label: 'Port', value: port });
+  }
+
+  const shape = facts.map((f) => `${f.label}|${f.open ?? ''}`).join('\n');
+  if (shape !== aboutShape) {
+    aboutShape = shape;
+    page.about.replaceChildren(
+      ...facts.map((fact) => {
+        const row = document.createElement('div');
+        row.className = 'fact';
+        const term = document.createElement('dt');
+        term.textContent = fact.label;
+        const value = document.createElement('dd');
+        if (fact.open !== undefined) {
+          const link = document.createElement('button');
+          link.type = 'button';
+          link.className = 'link-button';
+          const target = fact.open;
+          link.addEventListener('click', () => void openDevice(target));
+          value.append(link);
+        }
+        row.append(term, value);
+        return row;
+      }),
+    );
+  }
+  const values = page.about.querySelectorAll('dd');
+  facts.forEach((fact, i) => {
+    const value = /** @type {HTMLElement} */ (values[i]);
+    const target = /** @type {HTMLElement} */ (value.querySelector('button') ?? value);
+    setText(target, fact.value);
+  });
+}
+
+/** For a receiver: the devices behind it, as rows that open their own pages. */
+function renderChildren(/** @type {import('./shared.js').DeviceView} */ device) {
+  if (!current) return;
+  const children = current.devices.filter((d) => d.parent === device.id);
+  page.childrenSection.hidden = children.length === 0;
+  const active = document.activeElement;
+  const focused = active && page.children.contains(active) ? rowIds.get(active) : undefined;
+  // Flat rows here: no lines from the receiver, which is the page itself.
+  page.children.replaceChildren(...children.map((child) => deviceRow({ ...child, depth: 0 }, undefined)));
+  if (focused !== undefined) {
+    const row = [...page.children.children].find((r) => rowIds.get(r) === focused);
+    /** @type {HTMLElement | undefined} */ (row)?.focus({ preventScroll: true });
+  }
+}
+
+/** Asks for the open page's details again (after each reading), then redraws what
+ * depends on them. An answer for a page since left is dropped. */
+let detailsTurn = 0;
+async function loadDetails() {
+  const id = pageId;
+  const turn = ++detailsTurn;
+  try {
+    const answer = await api.deviceDetails(id);
+    if (turn !== detailsTurn || id !== pageId || view !== 'device') return;
+    details = answer;
+  } catch (e) {
+    console.error('device_details failed', e);
+    return;
+  }
+  renderPage();
+}
+
+// ---- the history chart: the level over the last hours, 0–100 %, with the warning
+// levels as dashed lines. One series, so no legend; the table under it holds the
+// readings. ----
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+/** The chart's height and the room around its plot, in px. */
+const CHART = Object.freeze({ height: 136, top: 10, bottom: 22, left: 44, right: 8 });
+
+/** Where the crosshair is: under the pointer (x in px), or on a reading picked with
+ * the arrow keys (counted from the latest). @type {{ x: number } | { fromEnd: number } | null} */
+let crossAt = null;
+/** The drawn chart, for the crosshair. @type {{ svg: SVGSVGElement, cross: SVGGElement,
+ * points: { x: number, y: number, ago: number, level: number }[] } | null} */
+let drawn = null;
+
+/** @param {string} name @param {Record<string, string | number>} attributes */
+function svgElement(name, attributes) {
+  const element = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+  return element;
+}
+
+/** @param {string} text @param {Record<string, string | number>} attributes */
+function svgText(text, attributes) {
+  const element = svgElement('text', attributes);
+  element.textContent = text;
+  return element;
+}
+
+function drawChart() {
+  if (view !== 'device' || page.historySection.hidden || !current) return;
+  const history = details?.history ?? [];
+  const enough = history.length >= 2;
+  const ready = details !== null;
+  page.chart.hidden = !ready || !enough;
+  page.chartEmpty.hidden = !ready || enough;
+  page.chartDetails.hidden = !ready || history.length === 0;
+  const span = historySpan(history);
+  setText(page.historyTitle, ready && history.length > 0 ? span.title : 'History');
+
+  page.readings.replaceChildren(
+    ...historyRows(history).map(([ago, level]) => {
+      const row = document.createElement('tr');
+      const when = document.createElement('td');
+      when.textContent = formatAgo(ago);
+      const value = document.createElement('td');
+      value.textContent = formatPercent(level);
+      row.append(when, value);
+      return row;
+    }),
+  );
+
+  const width = page.chart.clientWidth;
+  if (!enough || width <= 0) {
+    drawn?.svg.remove();
+    drawn = null;
+    return;
+  }
+  const { height, top, bottom, left, right } = CHART;
+  const plotW = width - left - right;
+  const plotH = height - top - bottom;
+  const x = (/** @type {number} */ ago) => left + plotW * (1 - ago / span.seconds);
+  const y = (/** @type {number} */ level) => top + plotH * (1 - level / 100);
+  const svg = /** @type {SVGSVGElement} */ (
+    svgElement('svg', { class: 'chart-svg', width, height, viewBox: `0 0 ${width} ${height}` })
+  );
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+
+  // Hairline gridlines at 0, 50 and 100 %, on whole pixels.
+  for (const level of [0, 50, 100]) {
+    const gy = Math.round(y(level)) + 0.5;
+    svg.append(svgElement('line', { class: 'chart-grid', x1: left, x2: width - right, y1: gy, y2: gy }));
+  }
+
+  const runs = historyRuns(history).map((run) =>
+    run.map(([ago, level]) => ({ x: x(ago), y: y(level), ago, level })),
+  );
+  const path = (/** @type {{ x: number, y: number }[]} */ run) =>
+    run.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join('');
+  // A wash under the line, then the warning levels over it, then the line.
+  for (const run of runs) {
+    if (run.length < 2) continue;
+    const base = y(0).toFixed(1);
+    const area = `${path(run)}L${run[run.length - 1].x.toFixed(1)},${base}L${run[0].x.toFixed(1)},${base}Z`;
+    svg.append(svgElement('path', { class: 'chart-area', d: area }));
+  }
+  const { lowThreshold: low, criticalThreshold: critical } = current.settings;
+  for (const level of [low, critical]) {
+    svg.append(svgElement('line', { class: 'chart-ref', x1: left, x2: width - right, y1: y(level), y2: y(level) }));
+  }
+  for (const run of runs) {
+    if (run.length >= 2) svg.append(svgElement('path', { class: 'chart-line', d: path(run) }));
+    // A reading alone between gaps is a dot.
+    else svg.append(svgElement('circle', { class: 'chart-point', cx: run[0].x, cy: run[0].y, r: 2 }));
+  }
+  const points = runs.flat();
+  const last = points[points.length - 1];
+  svg.append(svgElement('circle', { class: 'chart-dot', cx: last.x, cy: last.y, r: 4 }));
+
+  // The warning levels' name and numbers, at their right end: above the low line, or
+  // below the critical one when the low line is near the top.
+  const above = y(low) - top >= 14;
+  svg.append(
+    svgText(`Warnings at ${formatPercent(low)} and ${formatPercent(critical)}`, {
+      class: 'chart-ref-label',
+      x: width - right,
+      y: above ? y(low) - 5 : y(critical) + 13,
+      'text-anchor': 'end',
+    }),
+  );
+  for (const level of [0, 50, 100]) {
+    svg.append(
+      svgText(formatPercent(level), {
+        class: 'chart-axis',
+        x: left - 7,
+        y: Math.round(y(level)) + 4,
+        'text-anchor': 'end',
+      }),
+    );
+  }
+  for (let i = 0; i <= span.ticks; i++) {
+    const ago = span.seconds * (1 - i / span.ticks);
+    const anchor = i === 0 ? 'start' : i === span.ticks ? 'end' : 'middle';
+    svg.append(
+      svgText(formatAgo(ago), { class: 'chart-axis', x: x(ago), y: height - 6, 'text-anchor': anchor }),
+    );
+  }
+
+  const cross = /** @type {SVGGElement} */ (svgElement('g', { class: 'chart-cross', visibility: 'hidden' }));
+  cross.append(svgElement('line', { class: 'chart-cross-line', x1: 0, x2: 0, y1: top, y2: top + plotH }));
+  cross.append(svgElement('circle', { class: 'chart-dot', cx: 0, cy: 0, r: 4 }));
+  svg.append(cross);
+
+  drawn?.svg.remove();
+  page.chart.prepend(svg);
+  drawn = { svg, cross, points };
+  const lowest = Math.min(...history.map(([, level]) => level));
+  page.chart.setAttribute(
+    'aria-label',
+    `Battery, ${span.title.toLowerCase()}: from ${formatPercent(history[0][1])} to ${formatPercent(
+      last.level,
+    )}, lowest ${formatPercent(lowest)}.`,
+  );
+  showCross();
+}
+
+/** Shows the crosshair and its tooltip where `crossAt` says, or hides them. */
+function showCross() {
+  if (!drawn || !crossAt) {
+    drawn?.cross.setAttribute('visibility', 'hidden');
+    page.chartTip.hidden = true;
+    return;
+  }
+  const { points, cross } = drawn;
+  let index;
+  if ('x' in crossAt) {
+    // The reading nearest the pointer's x: aim at a time, not at a 2 px line.
+    const px = crossAt.x;
+    index = 0;
+    for (let i = 1; i < points.length; i++) {
+      if (Math.abs(points[i].x - px) < Math.abs(points[index].x - px)) index = i;
+    }
+  } else {
+    index = Math.max(0, points.length - 1 - crossAt.fromEnd);
+  }
+  const point = points[index];
+  const line = /** @type {SVGLineElement} */ (cross.querySelector('line'));
+  line.setAttribute('x1', String(point.x));
+  line.setAttribute('x2', String(point.x));
+  const dot = /** @type {SVGCircleElement} */ (cross.querySelector('circle'));
+  dot.setAttribute('cx', String(point.x));
+  dot.setAttribute('cy', String(point.y));
+  cross.setAttribute('visibility', 'visible');
+
+  setText(/** @type {HTMLElement} */ (page.chartTip.querySelector('.chart-tip-value')), formatPercent(point.level));
+  setText(/** @type {HTMLElement} */ (page.chartTip.querySelector('.chart-tip-when')), formatAgo(point.ago));
+  page.chartTip.hidden = false;
+  // Beside the crosshair, on whichever side has room.
+  const tipWidth = page.chartTip.offsetWidth;
+  const width = page.chart.clientWidth;
+  const leftSide = point.x + 10 + tipWidth > width;
+  page.chartTip.style.left = `${leftSide ? point.x - 10 - tipWidth : point.x + 10}px`;
+}
+
+page.chart.addEventListener('pointermove', (e) => {
+  crossAt = { x: e.clientX - page.chart.getBoundingClientRect().left };
+  showCross();
+});
+page.chart.addEventListener('pointerleave', () => {
+  crossAt = null;
+  showCross();
+});
+// The same readout from the keyboard: the latest reading on focus, the arrows step.
+page.chart.addEventListener('focus', () => {
+  crossAt = { fromEnd: 0 };
+  showCross();
+});
+page.chart.addEventListener('blur', () => {
+  crossAt = null;
+  showCross();
+});
+page.chart.addEventListener('keydown', (e) => {
+  if (!drawn) return;
+  const count = drawn.points.length;
+  const at = crossAt && 'fromEnd' in crossAt ? crossAt.fromEnd : 0;
+  const step = { ArrowLeft: 1, ArrowRight: -1, Home: count, End: -count }[e.key];
+  if (step === undefined) return;
+  e.preventDefault();
+  crossAt = { fromEnd: Math.min(count - 1, Math.max(0, at + step)) };
+  showCross();
+});
+// Redraw at the new width when the window is resized (window mode).
+let chartWidth = 0;
+new ResizeObserver(() => {
+  const width = page.chart.clientWidth;
+  if (width > 0 && width !== chartWidth) {
+    chartWidth = width;
+    drawChart();
+  }
+}).observe(page.chart);
 
 // ---- settings ----
 
@@ -503,7 +1095,7 @@ async function shrinkIntoPill() {
   // Rust sizes the window from here: the next open asks for its height again.
   windowHeight = 0;
   // The next open starts at the device list, as a fresh one did.
-  showSettings(false);
+  showView('devices');
   try {
     await api.islandShrunk(collapseTurn);
   } catch (e) {

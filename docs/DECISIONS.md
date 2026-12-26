@@ -1566,3 +1566,66 @@ last device row, which looked cut off at the bottom. Branch `feature/update-sett
   - The tag and the % are on the name's baseline with `line-height: 1`: on the 18 px line the
     smaller tag sat half a pixel low and made rows with a tag a pixel taller.
   - Rows are 2 to 5 px taller: the demo list grew from 572 to 608 px.
+
+## A device's page
+
+Proposed after the Settings work ("what would be a better UX when the user presses a device?")
+and approved as proposed. Branch `feature/add-device-page`, committed and pushed without a review
+stop, as asked.
+
+- **A row opens its device's page** in the island, in place of the list, like Settings: before,
+  a click on a row opened Settings (asked in phase 4). Settings stays behind the gear button. The
+  page opens with its details already fetched, so it doesn't grow as they arrive, and they are
+  fetched again after each reading. *‹ Devices* goes back with the focus on the row; the page's
+  title takes the focus when it opens, so a screen reader says which device it is. Shrinking into
+  the pill goes back to the list, as it did from Settings.
+- **The history** is a new log per device in the monitor, apart from the estimator's samples
+  (which charging resets, and which keep 240): at most one level a minute, for a day, so at most
+  1,440 points, about 23 KB a device. Charging doesn't reset it, a level given as a word isn't
+  logged, and it is kept in memory only: it starts empty when the app starts, and goes with the
+  device's other state after a day unseen. `device_details` adds the latest reading when it came
+  less than a minute after the last one logged. Times are the monitor's, so 60× faster in demo
+  mode, like the estimate.
+- **The chart** follows the dataviz method, except its "render it and look" step (no screenshots
+  in this project): checked as layout numbers offscreen instead.
+  - One series, so no legend; the section's title says the span: the shortest of 30 min, 1, 2, 3,
+    6, 12 or 24 h that holds the readings. The y axis is fixed at 0–100 %, with hairline
+    gridlines at 0, 50 and 100.
+  - The line is the island's accent blue (`--accent`), not a status colour; a 10 % wash under it;
+    the latest reading a dot ringed in the card's colour. It breaks where readings stop for more
+    than 3 typical steps, and at least 10 minutes (the device was away), instead of drawing
+    across the gap.
+  - The warning levels are dashed reference lines in the secondary text colour, with one label
+    for both ("Warnings at 20 % and 10 %"): at the defaults they are 11 px apart, too close for
+    a label each. The label goes above the low line, or below the critical one when the low line
+    is near the top.
+  - Hover shows a crosshair at the nearest reading and a tooltip, the level first; focusing the
+    chart shows the latest, and the arrow keys, Home and End step through them. The chart's
+    accessible name sums it up ("from 62 % to 22 %, lowest 22 %"), and *Show readings* lists up
+    to 12 readings, evenly spread, the oldest and the latest included.
+- **Warn me about this device** saves the device's id in a new `mutedDevices` list in
+  settings.json (at most 256 ids, each at most 256 characters), through a new command,
+  `set_device_muted`. The settings form never changes it: `set_settings` keeps the saved list,
+  whatever the form sends.
+  - A muted device raises no notification or card, an open card for it closes (the monitor
+    reports it resolved, as when charging starts), and the tray icon, its tooltip and the header
+    leave it out. It is still followed: its level, estimate and history go on.
+  - Turned back on, it doesn't repeat a warning it already gave at its current level; one it
+    missed while muted comes with the next reading, because muting skips the alert steps rather
+    than marking them done.
+  - A Bluetooth device's id is its address, so the list holds addresses. They stay in the local
+    settings file; the page never shows them and nothing logs them.
+- **About:**
+  - where the level is read from, in words;
+  - "Last read", the time of the last reading, which reads every device at once (a new
+    `checked_at` in the state);
+  - for a USB device, its vendor and product IDs and its port, parsed from its id
+    (`usb:VVVV:PPPP@<bus>-<ports>`). The bus is shown only when it is a number: on Windows it is
+    a location path. A device behind a receiver gets neither, because its IDs are the
+    receiver's: it gets a link to the receiver instead. A receiver lists the devices behind it,
+    as rows that open their own pages.
+- **Parts** (Left, Right, Case) each have a bar coloured by their own level, so a nearly empty
+  case is red; a note says the case doesn't count for warnings, which follow the buds.
+- **Skipped:** *Hide this device* (proposed as optional), to keep the scope tight.
+- Measured offscreen, the earbuds' page is 850 px tall in the island, a receiver's 523 px, the
+  webcam's 397 px: they fit this Mac's 1,200 px tall screen, and scroll on a shorter one.

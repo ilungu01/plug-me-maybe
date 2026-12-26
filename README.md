@@ -35,8 +35,8 @@ Options: `--demo`, `--interval <secs>` (poll interval override, 1–3600) and `-
 The app lives in the tray (the menu bar on macOS); no window opens when it starts. Its icon is a
 plug. A dot on it means a battery is low (amber on Windows and Linux), a red dot (an exclamation
 mark on macOS) that one is critical, and a faded plug that no device could be read at all. A device
-that is charging doesn't count. Hover it to see how many devices are connected, and which battery
-is low if one is.
+that is charging, or whose warnings you turned off, doesn't count. Hover it to see how many devices
+are connected, and which battery is low if one is.
 
 **The island.** Click the icon (or choose **Open Plug Me Maybe** from its menu) and a black panel
 grows out of the top centre of the screen, out of the notch on a Mac that has one. It lists your
@@ -50,7 +50,8 @@ USB devices, then your Bluetooth devices, each with:
   the place of the low or critical warning ([how the app knows](#charging)).
 
 The lowest battery comes first in each section, and the header names the device that needs
-charging. Click elsewhere or press **Esc** and the island shrinks into a small pill that stays at
+charging. Click a device to open its page (below). Click elsewhere or press **Esc** and the island
+shrinks into a small pill that stays at
 the top of the screen; click the pill (or the tray icon) to open it again. The close button and
 **⌘W** / **Ctrl+W** shrink it too. Only **Quit**, in the tray menu, takes it away.
 
@@ -58,11 +59,30 @@ On Linux under Wayland, where apps can't place their windows, it is a normal win
 closing it leaves the app in the tray. Without a tray at all, the window is the app: closing it
 quits.
 
-**Settings.** Click a device, or the gear button, to open them in the island: when to warn (low
+**A device's page.** Click a device (or press Enter on it) to see, in the island:
+
+- its battery: the level, large, with its state (**Low**, **Critical**, **Charging**, **Charged**),
+  the time left while it drains, and each part with its own bar (Left, Right, Case: the case
+  doesn't count for warnings);
+- a chart of the level over the last hours (up to a day, since the app started; a gap where the
+  device was away). Hover it, or focus it and use the arrow keys, to read a level and when it was;
+  **Show readings** lists them;
+- **Warn me about this device**: turn it off and the device raises no notification or card, and
+  the tray icon and the header leave it out. Its row says **Warnings off**, and still shows its
+  level. If its card was snoozed, the page says when it comes back;
+- where its level is read from and when it was last read; for a USB device, its vendor and product
+  IDs and the port it's plugged into; for a device behind a receiver, a link to the receiver, and
+  for a receiver, the devices behind it.
+
+Its Bluetooth address is never shown. **‹ Devices** goes back to the list. If the device
+disconnects while its page is open, the page says so.
+
+**Settings.** Click the gear button to open them in the island: when to warn (low
 and critical levels), how to warn (system notifications, the on-screen popup), how often to check,
 and **Show built-in devices** (off by default: the laptop's own camera, keyboard or fingerprint
 reader stay hidden). Each setting has a line explaining it. Changes are saved as you make them, as
-JSON in the OS config folder (`com.plugmemaybe.app/settings.json`).
+JSON in the OS config folder (`com.plugmemaybe.app/settings.json`), along with the devices whose
+warnings you turned off.
 
 **The tray menu** (right-click the icon; on Linux any click) lists the devices and any problem
 reading them, then **Open Plug Me Maybe**, **Refresh now**, **Pause alerts for 1 h**, **Start at

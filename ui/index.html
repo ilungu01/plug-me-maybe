@@ -84,6 +84,9 @@
       <symbol id="i-back" viewBox="0 0 24 24">
         <path d="M14.5 6l-6 6 6 6" />
       </symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24">
+        <path d="M9.5 6l6 6-6 6" />
+      </symbol>
     </svg>
 
     <!-- The black shape: it grows out of the notch or pill, and shrinks back into the
@@ -119,8 +122,8 @@
           <div class="island-scroll">
             <main id="content" class="content">
               <div id="devices-view" class="view">
-                <!-- Every row's description: a click on a device opens Settings. -->
-                <span id="row-hint" hidden>Opens Settings</span>
+                <!-- Every row's description: a click on a device opens its page. -->
+                <span id="row-hint" hidden>Shows its details</span>
                 <div id="error" class="banner" role="alert" hidden></div>
 
                 <section id="usb" class="section" aria-labelledby="usb-title">
@@ -298,6 +301,123 @@
                   <p id="settings-error" class="form-error" role="alert" hidden></p>
                   <p id="settings-saved" class="saved" aria-live="polite"></p>
                 </form>
+              </section>
+
+              <!-- A device's page: a click on its row opens it. main.js fills it from the
+                   snapshot and from device_details, and keeps it up to date. -->
+              <section id="device-view" class="view" aria-labelledby="device-name" hidden>
+                <div class="view-bar">
+                  <button id="device-back" type="button" class="back-button">
+                    <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-back" /></svg>
+                    <span>Devices</span>
+                  </button>
+                </div>
+
+                <div class="hero">
+                  <span class="tile hero-tile" aria-hidden="true">
+                    <svg class="icon kind-icon" focusable="false"><use href="#i-plug" /></svg>
+                  </span>
+                  <div class="hero-text">
+                    <h2 id="device-name" class="hero-name" tabindex="-1"></h2>
+                    <p id="device-sub" class="hero-sub"></p>
+                  </div>
+                </div>
+
+                <p id="device-gone" class="empty gone" role="status" hidden>
+                  This device is no longer connected.
+                </p>
+
+                <div id="device-body" class="device-body">
+                  <p id="no-battery" class="empty" hidden>This device doesn’t report a battery level.</p>
+
+                  <section id="battery-section" class="detail-section" aria-labelledby="battery-title">
+                    <h3 id="battery-title" class="section-title">Battery</h3>
+                    <div id="battery-card" class="group battery-card">
+                      <div class="battery-main">
+                        <div class="battery-reading">
+                          <span id="battery-value" class="battery-value"></span>
+                          <span id="battery-state" class="tag"></span>
+                        </div>
+                        <div
+                          id="battery-bar"
+                          class="bar"
+                          role="progressbar"
+                          aria-valuemin="0"
+                          aria-valuemax="100"
+                          aria-label="Battery"
+                        >
+                          <div class="fill"></div>
+                        </div>
+                        <p id="battery-note" class="help battery-note"></p>
+                      </div>
+                      <ul id="components" class="components" aria-label="Parts"></ul>
+                    </div>
+                    <p id="case-note" class="note" hidden>The case doesn’t count for warnings.</p>
+                  </section>
+
+                  <section id="history-section" class="detail-section" aria-labelledby="history-title">
+                    <h3 id="history-title" class="section-title">History</h3>
+                    <div class="group chart-card">
+                      <div id="chart" class="chart" tabindex="0" role="img" aria-label="Battery history">
+                        <div id="chart-tip" class="chart-tip" aria-hidden="true" hidden>
+                          <strong class="chart-tip-value"></strong>
+                          <span class="chart-tip-when"></span>
+                        </div>
+                      </div>
+                      <p id="chart-empty" class="help chart-empty" hidden>
+                        Not enough readings yet. The chart fills in as levels are read.
+                      </p>
+                      <details id="chart-details" class="chart-details">
+                        <summary>Show readings</summary>
+                        <table class="readings">
+                          <thead>
+                            <tr>
+                              <th scope="col">When</th>
+                              <th scope="col">Level</th>
+                            </tr>
+                          </thead>
+                          <tbody id="readings"></tbody>
+                        </table>
+                      </details>
+                    </div>
+                  </section>
+
+                  <section id="warnings-section" class="detail-section" aria-labelledby="warnings-title">
+                    <h3 id="warnings-title" class="section-title">Warnings</h3>
+                    <div class="group">
+                      <label class="toggle">
+                        <span class="field-text">
+                          <span class="field-label">Warn me about this device</span>
+                          <span id="device-warn-help" class="help" aria-hidden="true">
+                            Off: no notifications or cards for it, and the plug icon leaves it out.
+                          </span>
+                        </span>
+                        <input
+                          id="device-warn"
+                          type="checkbox"
+                          role="switch"
+                          class="switch"
+                          aria-describedby="device-warn-help"
+                        />
+                      </label>
+                      <p id="device-snoozed" class="group-line" hidden></p>
+                      <p id="device-paused" class="group-line" hidden>
+                        All warnings are paused for now, from the plug icon’s menu.
+                      </p>
+                    </div>
+                    <p id="device-warn-error" class="form-error" role="alert" hidden></p>
+                  </section>
+
+                  <section id="about-section" class="detail-section" aria-labelledby="about-title">
+                    <h3 id="about-title" class="section-title">About</h3>
+                    <dl id="about" class="group about"></dl>
+                  </section>
+
+                  <section id="children-section" class="detail-section" aria-labelledby="children-title" hidden>
+                    <h3 id="children-title" class="section-title">Connected through it</h3>
+                    <ul id="children" class="devices" aria-labelledby="children-title"></ul>
+                  </section>
+                </div>
               </section>
             </main>
           </div>

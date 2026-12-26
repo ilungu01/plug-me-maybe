@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State as TauriState, WebviewWindow};
 
 use crate::island::IslandInfo;
 use crate::model::AlertCard;
-use crate::service::{AppState, Snapshot};
+use crate::service::{AppState, DeviceDetails, Snapshot};
 use crate::settings::{self, Settings};
 use crate::windows_ui::MAIN_LABEL;
 
@@ -41,11 +41,42 @@ pub fn set_settings(
     state: TauriState<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, String> {
-    // `Settings`' Deserialize already validated and clamped the values.
+    // `Settings`' Deserialize already validated and clamped the values. The device
+    // pages own the muted list: the form never changes it.
+    let mut settings = settings;
     let path = {
         let mut st = state.lock();
+        settings.muted_devices = st.settings.muted_devices.clone();
         st.settings = settings.clone();
         st.settings_path.clone()
+    };
+    state.request_refresh();
+    if let Some(path) = path {
+        settings::save(&path, &settings).map_err(|e| format!("Couldn't save the settings: {e}"))?;
+    }
+    Ok(settings)
+}
+
+/// What a device page shows besides the device's row: its battery over the last day,
+/// a snoozed reminder, and how long ago the devices were read.
+#[tauri::command]
+pub fn device_details(state: TauriState<'_, AppState>, id: String) -> DeviceDetails {
+    state.lock().device_details(&id)
+}
+
+/// Turns a device's warnings off (`muted`) or back on, saves the settings, and re-checks
+/// the devices so the list, the tray and an open card follow at once. Returns the
+/// settings as saved.
+#[tauri::command]
+pub fn set_device_muted(
+    state: TauriState<'_, AppState>,
+    id: String,
+    muted: bool,
+) -> Result<Settings, String> {
+    let (settings, path) = {
+        let mut st = state.lock();
+        st.settings.set_muted(&id, muted);
+        (st.settings.clone(), st.settings_path.clone())
     };
     state.request_refresh();
     if let Some(path) = path {

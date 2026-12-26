@@ -423,6 +423,8 @@ pub struct DeviceView {
     /// as the device says, or, when it says nothing, as the monitor infers from a rising
     /// level. `None` otherwise.
     pub charge: Option<Charge>,
+    /// The user turned its warnings off (Settings' `mutedDevices`).
+    pub muted: bool,
     /// 1 for a device listed under its receiver, else 0. Set by [`sort_for_display`].
     pub depth: u8,
 }
@@ -446,6 +448,7 @@ impl DeviceView {
             effective,
             minutes_left: minutes_left.filter(|_| charge.is_none()).map(f64::round),
             charge,
+            muted: false,
             depth: 0,
             device,
         }
@@ -454,6 +457,12 @@ impl DeviceView {
     /// Whether it charges or sits full on power: then its level needs no warning.
     pub fn charging(&self) -> bool {
         self.charge.is_some()
+    }
+
+    /// Whether its level is one to warn about: low or critical, not charging, and not
+    /// muted. The tray icon, its tooltip and the island's header go by this.
+    pub fn needs_warning(&self) -> bool {
+        matches!(self.level, Some(Level::Low | Level::Critical)) && !self.charging() && !self.muted
     }
 }
 
@@ -657,7 +666,32 @@ mod tests {
         assert_eq!(json["effective"], 18);
         assert_eq!(json["level"], "low");
         assert!(json["charge"].is_null());
+        assert_eq!(json["muted"], false);
         assert_eq!(json["depth"], 0);
+    }
+
+    #[test]
+    fn a_low_level_needs_a_warning_unless_charging_or_muted() {
+        let view = |battery| {
+            DeviceView::new(
+                Device::new("a", "Mouse", Some(battery), "test"),
+                TH,
+                None,
+                false,
+            )
+        };
+        assert!(view(18).needs_warning());
+        assert!(view(8).needs_warning());
+        assert!(!view(50).needs_warning());
+        let charging = DeviceView::new(Device::new("a", "Mouse", Some(8), "test"), TH, None, true);
+        assert!(!charging.needs_warning());
+        let muted = DeviceView {
+            muted: true,
+            ..view(8)
+        };
+        assert!(!muted.needs_warning());
+        let unknown = DeviceView::new(Device::new("b", "Speaker", None, "test"), TH, None, false);
+        assert!(!unknown.needs_warning());
     }
 
     #[test]

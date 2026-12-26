@@ -22,11 +22,14 @@ export const EVENTS = Object.freeze({
  *             receiver: boolean, parent: string | null, battery: number | null,
  *             coarse: Coarse | null, components: Record<string, number>, source: string,
  *             effective: number | null, level: Level | null,
- *             minutesLeft: number | null, charge: Charge | null,
+ *             minutesLeft: number | null, charge: Charge | null, muted: boolean,
  *             depth: number }} DeviceView
  * @typedef {{ source: SourceKind, message: string }} Problem
  * @typedef {{ lowThreshold: number, criticalThreshold: number, intervalSecs: number,
- *             notifications: boolean, popup: boolean, showBuiltIn: boolean }} Settings
+ *             notifications: boolean, popup: boolean, showBuiltIn: boolean,
+ *             mutedDevices: string[] }} Settings
+ * @typedef {{ history: [number, number][], snoozedFor: number | null,
+ *             checkedAgo: number | null }} DeviceDetails
  * @typedef {{ mode: 'island' | 'window', hasNotch: boolean, notchW: number, notchH: number,
  *             menubarH: number, maxH: number }} IslandInfo
  * @typedef {'usb' | 'bluetooth' | 'demo'} SourceKind
@@ -41,8 +44,18 @@ export const EVENTS = Object.freeze({
 export const api = Object.freeze({
   /** @returns {Promise<Snapshot>} */
   getState: () => tauri.core.invoke('get_state'),
-  /** Saves settings; resolves to the settings as saved (clamped by the backend). */
-  setSettings: (/** @type {Settings} */ settings) => tauri.core.invoke('set_settings', { settings }),
+  /** Saves settings; resolves to the settings as saved (clamped by the backend). The
+   * muted devices are left as they are: only `setDeviceMuted` changes them. */
+  setSettings: (/** @type {Omit<Settings, 'mutedDevices'>} */ settings) =>
+    tauri.core.invoke('set_settings', { settings }),
+  /** A device page's battery history (`[seconds ago, level]`, oldest first), how long
+   * its snoozed card waits, and how long ago the devices were read.
+   * @returns {Promise<DeviceDetails>} */
+  deviceDetails: (/** @type {string} */ id) => tauri.core.invoke('device_details', { id }),
+  /** Turns a device's warnings off (`muted`) or back on; resolves to the settings as saved.
+   * @returns {Promise<Settings>} */
+  setDeviceMuted: (/** @type {string} */ id, /** @type {boolean} */ muted) =>
+    tauri.core.invoke('set_device_muted', { id, muted }),
   refreshNow: () => tauri.core.invoke('refresh_now'),
   /** Asks for an island window `height` logical px tall, padding included. Rust clamps
    * it to the screen and keeps the top centre in place; window mode ignores it. */
@@ -244,14 +257,14 @@ export function summaryText(/** @type {Snapshot} */ s) {
   return parts.join(' · ');
 }
 
-/** The low or critical device with the lowest battery that isn't charging; the first one
- * on a tie. */
-function mostUrgent(/** @type {DeviceView[]} */ devices) {
+/** The low or critical device with the lowest battery that needs a warning (not
+ * charging, not muted); the first one on a tie. Mirrors tray.rs. */
+export function mostUrgent(/** @type {DeviceView[]} */ devices) {
   /** @type {DeviceView | null} */
   let lowest = null;
   for (const device of devices) {
     if (device.level !== 'low' && device.level !== 'critical') continue;
-    if (device.charge) continue;
+    if (device.charge || device.muted) continue;
     if (lowest === null || (device.effective ?? 100) < (lowest.effective ?? 100)) lowest = device;
   }
   return lowest;
@@ -283,4 +296,130 @@ export function sameSettings(/** @type {Settings} */ edited, /** @type {Settings
     (key) =>
       edited[/** @type {keyof Settings} */ (key)] === saved[/** @type {keyof Settings} */ (key)],
   );
+}
+
+// ---- the device page ----
+
+/** A component's own level, by the same thresholds as a device's. */
+export function componentLevel(
+  /** @type {number} */ value,
+  /** @type {Pick<Settings, 'lowThreshold' | 'criticalThreshold'>} */ settings,
+) {
+  /** @type {Level} */
+  const level =
+    value <= settings.criticalThreshold ? 'critical' : value <= settings.lowThreshold ? 'low' : 'ok';
+  return level;
+}
+
+/** A device's components in the order Left, Right, Case, then the rest by name. */
+export function componentsInOrder(/** @type {DeviceView} */ device) {
+  return Object.keys(device.components)
+    .sort((a, b) => {
+      const ia = COMPONENT_ORDER.indexOf(a);
+      const ib = COMPONENT_ORDER.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+    })
+    .map((name) => /** @type {[string, number]} */ ([name, device.components[name]]));
+}
+
+/** What a USB device's id says, `usb:VVVV:PPPP@<bus>-<port chain>`: its vendor and
+ * product IDs, and the bus and ports when the OS gave them (a bus only when it is a
+ * number). `null` for any other id, and for a device behind a receiver, whose IDs are
+ * its receiver's. */
+export function parseUsbId(/** @type {string} */ id) {
+  const match = /^usb:([0-9A-F]{4}):([0-9A-F]{4})(?:@([^/]*))?$/.exec(id);
+  if (!match) return null;
+  const at = /^(.*)-(\d+(?:\.\d+)*)$/.exec(match[3] ?? '');
+  const bus = at && /^\d+$/.test(at[1]) ? String(Number(at[1])) : null;
+  const ports = at ? at[2].split('.').map(Number) : [];
+  return { vendor: match[1], product: match[2], bus, ports };
+}
+
+/** "Bus 1 · port 2", "port 3 on a hub (port 1)", or "" when the OS gave no ports. */
+export function portText(/** @type {{ bus: string | null, ports: number[] }} */ usb) {
+  if (usb.ports.length === 0) return '';
+  const last = usb.ports[usb.ports.length - 1];
+  const hubs = usb.ports.slice(0, -1);
+  let port = `port ${last}`;
+  if (hubs.length === 1) port += ` on a hub (port ${hubs[0]})`;
+  else if (hubs.length > 1) port += ` on a hub (ports ${hubs.join(' › ')})`;
+  return usb.bus ? `Bus ${usb.bus} · ${port}` : port.charAt(0).toUpperCase() + port.slice(1);
+}
+
+/** Where a device and its level were read, in words. */
+export function sourceText(/** @type {string} */ source, /** @type {string} */ platform) {
+  switch (source) {
+    case 'iokit':
+      return 'macOS Bluetooth (IOKit)';
+    case 'system_profiler':
+      return 'macOS System Information';
+    case 'bluez':
+      return 'BlueZ, Linux’s Bluetooth';
+    case 'windows':
+      return 'Windows Bluetooth';
+    case 'usb':
+      return platform === 'linux' ? 'USB, levels from the kernel' : 'USB';
+    case 'hedgehog-case':
+      return 'Its receiver’s reports';
+    case 'demo':
+      return 'Demo data';
+    default:
+      return source;
+  }
+}
+
+/** "now", "12 min ago", "1 h 20 min ago". */
+export function formatAgo(/** @type {number} */ seconds) {
+  if (seconds < 60) return 'now';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}${NBSP}min ago`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours}${NBSP}h ago` : `${hours}${NBSP}h ${rest}${NBSP}min ago`;
+}
+
+/** The spans a history chart can cover, in seconds, each with its axis ticks. */
+const SPANS = Object.freeze([
+  { seconds: 1800, title: 'Last 30 minutes', ticks: 2 },
+  { seconds: 3600, title: 'Last hour', ticks: 2 },
+  { seconds: 7200, title: 'Last 2 hours', ticks: 2 },
+  { seconds: 3 * 3600, title: 'Last 3 hours', ticks: 3 },
+  { seconds: 6 * 3600, title: 'Last 6 hours', ticks: 3 },
+  { seconds: 12 * 3600, title: 'Last 12 hours', ticks: 3 },
+  { seconds: 24 * 3600, title: 'Last 24 hours', ticks: 3 },
+]);
+
+/** The shortest span that holds the whole `history` (`[seconds ago, level]`, oldest
+ * first), up to a day. */
+export function historySpan(/** @type {[number, number][]} */ history) {
+  const oldest = history.length > 0 ? history[0][0] : 0;
+  return SPANS.find((span) => span.seconds >= oldest) ?? SPANS[SPANS.length - 1];
+}
+
+/** The history's points split where readings stop for a while (the device was away),
+ * so the chart doesn't draw a line across the gap: more than 3 typical steps, and at
+ * least 10 minutes. */
+export function historyRuns(/** @type {[number, number][]} */ history) {
+  const steps = history
+    .slice(1)
+    .map((point, i) => history[i][0] - point[0])
+    .sort((a, b) => a - b);
+  const typical = steps.length > 0 ? steps[Math.floor(steps.length / 2)] : 0;
+  const gap = Math.max(600, 3 * typical);
+  /** @type {[number, number][][]} */
+  const runs = [];
+  history.forEach((point, i) => {
+    if (i === 0 || history[i - 1][0] - point[0] > gap) runs.push([]);
+    runs[runs.length - 1].push(point);
+  });
+  return runs;
+}
+
+/** Up to `count` of the history's readings, evenly spread and newest first, with the
+ * oldest and the latest always in: the chart's table. */
+export function historyRows(/** @type {[number, number][]} */ history, count = 12) {
+  if (history.length <= count) return [...history].reverse();
+  const picked = new Set();
+  for (let i = 0; i < count; i++) picked.add(Math.round((i * (history.length - 1)) / (count - 1)));
+  return [...picked].sort((a, b) => b - a).map((i) => history[i]);
 }
